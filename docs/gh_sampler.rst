@@ -8,20 +8,6 @@ The GitHub Archive sampler fetches repositories by sampling events from GitHub A
    :undoc-members:
    :show-inheritance:
 
-Advantages
-----------
-
-- Free to use (no API tokens required)
-- Access to event-based data
-- Can sample based on specific event types
-
-Disadvantages
--------------
-
-- Limited to repositories with recent activity
-- May be slower due to processing compressed archives
-- Less control over sampling criteria
-
 Usage Example
 -------------
 
@@ -39,17 +25,9 @@ The per-day cap (``repos_per_day``, default 20) still applies.
 
 .. code-block:: python
 
-   from reporoulette import GHArchiveSampler
    from datetime import datetime
 
-   # Direct usage
-   sampler = GHArchiveSampler()
-   repos = sampler.sample(
-       n_samples=10,
-       date=datetime(2024, 1, 15),
-       hour=12
-   )
+   from reporoulette import GHArchiveSampler
 
-   # Using convenience function
-   from reporoulette import sample
-   results = sample(method="archive", n_samples=10, date=datetime(2024, 1, 15), hour=12)
+   sampler = GHArchiveSampler(seed=42)
+   repos = sampler.sample(n_samples=10, date=datetime(2024, 1, 15), hour=12)

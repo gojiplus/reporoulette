@@ -11,6 +11,11 @@ worse than saying so.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-11
+
+Python 3.13 or later is required. The previous release supported Python 3.12.
+Replace `sample(n_samples=10)` with `sample(method="temporal", n_samples=10)` to retain latest-push search.
+
 ### Added
 
 - Use `BigQueryArchive` as a source for `sample_population` with a required billing ceiling and a dry-run estimate. Local and BigQuery events follow the same eligibility rules.
