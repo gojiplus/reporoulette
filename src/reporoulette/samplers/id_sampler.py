@@ -1,7 +1,6 @@
 """Random sampling by probing GitHub's sequential repository ID space."""
 
 import logging
-import random
 import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -9,7 +8,8 @@ from typing import Any
 import requests
 
 from ..logging_config import get_logger
-from .base import HTTP_OK, BaseSampler
+from .base import DEFAULT_RATE_LIMIT_SAFETY, HTTP_OK, METADATA_FILTERS, BaseSampler
+from .populations import is_public
 
 
 class IDSampler(BaseSampler):
@@ -26,12 +26,14 @@ class IDSampler(BaseSampler):
     # call update_max_id() for the current ceiling.
     DEFAULT_MAX_ID = 1_300_000_000
 
+    _supported_filters = METADATA_FILTERS
+
     def __init__(
         self,
         token: str | None = None,
         min_id: int = 1,
         max_id: int = DEFAULT_MAX_ID,
-        rate_limit_safety: int = 100,
+        rate_limit_safety: int | None = None,
         seed: int | None = None,
         log_level: int = logging.INFO,
     ):
@@ -44,21 +46,18 @@ class IDSampler(BaseSampler):
                 dated constant (see DEFAULT_MAX_ID); repositories with
                 higher IDs are unreachable, so call update_max_id() or pass
                 the current ceiling explicitly for full coverage.
-            rate_limit_safety: Stop when this many API requests remain
+            rate_limit_safety: Remaining quota to reserve (5 anonymous,
+                100 authenticated).
             seed: Random seed for reproducibility
             log_level: Logging level (default: logging.INFO)
         """
-        super().__init__(token)
+        if rate_limit_safety is None:
+            rate_limit_safety = DEFAULT_RATE_LIMIT_SAFETY if token else 5
+        super().__init__(token, rate_limit_safety=rate_limit_safety, seed=seed)
 
         # Configure logger
         self.logger: logging.Logger = get_logger(f"{self.__class__.__name__}")
         self.logger.setLevel(log_level)
-
-        # Set random seed if provided
-        self._seed = seed
-        if seed is not None:
-            random.seed(seed)
-            self.logger.info("Random seed set to: %s", seed)
 
         self.min_id: int = min_id
         self.max_id: int = max_id
@@ -108,29 +107,12 @@ class IDSampler(BaseSampler):
         Returns:
             True if the repository passes all filters
         """
-        if (
-            "min_stars" in kwargs
-            and repo_data.get("stargazers_count", 0) < kwargs["min_stars"]
-        ):
-            return False
-
-        if (
-            "min_forks" in kwargs
-            and repo_data.get("forks_count", 0) < kwargs["min_forks"]
-        ):
-            return False
-
-        if kwargs.get("languages"):
-            repo_lang = repo_data.get("language")
-            if repo_lang is None or repo_lang not in kwargs["languages"]:
-                return False
-
-        return True
+        return bool(self._filter_repos([repo_data], **kwargs))
 
     def sample(
         self,
         n_samples: int = 10,
-        min_wait: float = 0.1,
+        min_wait: float | None = None,
         max_attempts: int = 1000,
         **kwargs: Any,
     ) -> list[dict[str, Any]]:
@@ -140,11 +122,17 @@ class IDSampler(BaseSampler):
             n_samples: Number of valid repositories to collect
             min_wait: Minimum wait time between API requests
             max_attempts: Maximum number of IDs to try
-            **kwargs: Additional filters to apply (filtering happens during collection)
+            **kwargs: Filter by owner, language or languages, min_stars, min_forks,
+                min_size_kb, created_after or created_before during collection.
+                max_repos subsamples the accepted repositories after collection.
 
         Returns:
             List of repository data
         """
+        self.results = []
+        if min_wait is None:
+            min_wait = self.min_request_interval
+        self._validate_filters(kwargs)
         self.logger.info(
             "Starting sampling: target=%s, max_attempts=%s", n_samples, max_attempts
         )
@@ -156,6 +144,11 @@ class IDSampler(BaseSampler):
                 "No GitHub API token provided. Rate limits will be restricted."
             )
 
+        # Invalid cutoffs are caller errors, not failed HTTP attempts.
+        for cutoff in ("created_after", "created_before"):
+            if cutoff in kwargs:
+                kwargs[cutoff] = self._parse_iso(kwargs[cutoff])
+        max_repos = kwargs.pop("max_repos", None)
         filtered_repos: list[dict[str, Any]] = []
         self.attempts: int = 0
         self.success_count: int = 0
@@ -205,13 +198,13 @@ class IDSampler(BaseSampler):
                     break
 
             # Generate random repository ID
-            repo_id = random.randint(self.min_id, self.max_id)
+            repo_id = self._rng.randint(self.min_id, self.max_id)
             self.logger.debug("Trying repository ID: %s", repo_id)
 
             # Try to fetch the repository by ID
             url = f"{self.api_base_url}/repositories/{repo_id}"
             try:
-                response = self._make_github_request(url, min_wait=min_wait, timeout=10)
+                response = self._make_github_request(url, min_wait=min_wait)
                 self.attempts += 1
 
                 # Check if request succeeded
@@ -225,6 +218,9 @@ class IDSampler(BaseSampler):
                 if response.status_code == HTTP_OK:
                     repo_json = response.json()
                     self.success_count += 1
+
+                    if not is_public(repo_json):
+                        continue
 
                     # Log repository details at debug level
                     self.logger.debug(
@@ -247,6 +243,7 @@ class IDSampler(BaseSampler):
                         "pushed_at": repo_json.get("pushed_at"),
                         "stargazers_count": repo_json.get("stargazers_count", 0),
                         "forks_count": repo_json.get("forks_count", 0),
+                        "size": repo_json.get("size", 0),
                         "language": repo_json.get("language"),
                         "visibility": repo_json.get("visibility", "unknown"),
                     }
@@ -276,6 +273,9 @@ class IDSampler(BaseSampler):
             except Exception as e:
                 self.logger.error("Error sampling repository ID %s: %s", repo_id, e)
                 time.sleep(min_wait * 5)
+
+        if max_repos is not None:
+            filtered_repos = self._filter_repos(filtered_repos, max_repos=max_repos)
 
         # Calculate final stats
         elapsed = time.time() - start_time

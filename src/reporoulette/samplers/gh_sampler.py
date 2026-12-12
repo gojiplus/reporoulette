@@ -1,11 +1,11 @@
 """Event-based sampling from GH Archive's hourly event dumps."""
 
+import datetime as dt
 import gzip
 import json
 import logging
-import random
 import time
-from datetime import UTC, datetime, timedelta
+from contextlib import closing
 from typing import Any
 
 import requests
@@ -37,22 +37,16 @@ class GHArchiveSampler(BaseSampler):
             seed: Random seed for reproducibility
             log_level: Logging level (default: logging.INFO)
         """
-        super().__init__(token)
+        super().__init__(token, seed=seed)
 
         # Configure logger
         self.logger: logging.Logger = get_logger(f"{self.__class__.__name__}")
         self.logger.setLevel(log_level)
 
         # Initialize state
-        self._seed = seed
         self.attempts: int = 0
         self.success_count = 0
         self.results = []
-
-        # Set random seed if provided
-        if seed is not None:
-            random.seed(seed)
-            self.logger.info("Random seed set to: %s", seed)
 
         self.logger.info("Initialized GHArchiveSampler")
 
@@ -74,6 +68,53 @@ class GHArchiveSampler(BaseSampler):
         # Call the main implementation method
         return self.gh_sampler(n_samples=n_samples, **kwargs)
 
+    @staticmethod
+    def _read_hour(
+        url: str,
+        day: str,
+        event_types: list[str],
+        repos: dict[int, dict[str, Any]],
+    ) -> int:
+        """Return the event count only after the entire gzip stream validates."""
+        count = 0
+        try:
+            with closing(requests.get(url, stream=True, timeout=30)) as response:
+                if response.status_code != HTTP_OK:
+                    raise OSError(f"HTTP {response.status_code}")
+                with gzip.GzipFile(fileobj=response.raw) as stream:
+                    for line in stream:
+                        event = json.loads(line)
+                        count += 1
+                        if (
+                            event["type"] not in event_types
+                            or event["public"] is not True
+                        ):
+                            continue
+                        if event_types == ["CreateEvent"] and (
+                            event["payload"]["ref_type"] != "repository"
+                        ):
+                            continue
+                        repo_id = event["repo"]["id"]
+                        full_name = event["repo"]["name"]
+                        if not isinstance(repo_id, int) or repo_id <= 0:
+                            raise ValueError("Invalid repository ID")
+                        if repo_id in repos:
+                            continue
+                        owner, name = full_name.split("/", 1)
+                        repos[repo_id] = {
+                            "id": repo_id,
+                            "full_name": full_name,
+                            "name": name,
+                            "owner": owner,
+                            "html_url": f"https://github.com/{full_name}",
+                            "event_at": event["created_at"],
+                            "sampled_from": day,
+                            "event_type": event["type"],
+                        }
+        except Exception as exc:
+            raise OSError(f"Could not read the complete archive {url}: {exc}") from exc
+        return count
+
     def gh_sampler(
         self,
         n_samples: int = 100,
@@ -82,11 +123,13 @@ class GHArchiveSampler(BaseSampler):
         years_back: int = 10,
         event_types: list[str] | None = None,
         hours_per_day: int | None = None,
+        date: dt.date | None = None,
+        hour: int | None = None,
         **kwargs: Any,
     ) -> list[dict[str, Any]]:
         """Sample repositories from GH Archive's hourly files.
 
-        The population sampled depends on hours_per_day. With the default
+        Unless hour is set, the population depends on hours_per_day. With the default
         (None), all 24 hourly files of each sampled day are processed, so
         each day's population is exactly the repositories with matching
         events that day. With hours_per_day=H, only H randomly chosen hours
@@ -108,11 +151,22 @@ class GHArchiveSampler(BaseSampler):
                 sampled; days after it have an empty population.
             hours_per_day: Number of random hours (of 24) to download per
                 day; None processes the full day
+            date: Restrict sampling to one UTC day, overriding days_to_sample
+                and years_back. Aware datetimes are converted to UTC first.
+            hour: Fixed UTC hour (0 through 23) on each selected day.
+                Cannot be combined with hours_per_day.
             **kwargs: Additional filters to apply
 
         Returns:
             List of repository data
         """
+        self.results = []
+        self.attempts = self.success_count = 0
+        if hours_per_day is not None and (
+            type(hours_per_day) is not int or hours_per_day not in range(1, 25)
+        ):
+            raise ValueError("hours_per_day must be an integer from 1 to 24")
+        self._validate_filters(kwargs)
         self.logger.info(
             "Sampling via archives: n_samples=%s, days_to_sample=%s, "
             "repos_per_day=%s, years_back=%s, event_types=%s, hours_per_day=%s",
@@ -134,141 +188,48 @@ class GHArchiveSampler(BaseSampler):
 
         start_time = time.time()
 
-        # Calculate parameters to ensure we get enough samples
-        days_needed = max(1, (n_samples + repos_per_day - 1) // repos_per_day)
-        days_to_sample = max(days_to_sample, days_needed)
-        self.logger.debug(
-            "Adjusted days_to_sample to %s to ensure enough data", days_to_sample
-        )
+        if hour is not None:
+            if type(hour) is not int or hour not in range(24):
+                raise ValueError("hour must be an integer from 0 to 23")
+            if hours_per_day is not None:
+                raise ValueError("Specify either hour or hours_per_day")
 
-        # Generate random days
-        random_days: list[datetime] = []
-        now = datetime.now(UTC)
+        if date is not None:
+            if isinstance(date, dt.datetime) and date.tzinfo is not None:
+                date = date.astimezone(dt.UTC)
+            days: list[dt.date] = [date]
+        else:
+            days_needed = max(1, (n_samples + repos_per_day - 1) // repos_per_day)
+            today = dt.datetime.now(dt.UTC).date()
+            days = [
+                today - dt.timedelta(days=self._rng.randint(1, years_back * 365))
+                for _ in range(max(days_to_sample, days_needed))
+            ]
 
-        for _ in range(days_to_sample):
-            # Random days back (within years_back)
-            days_back = random.randint(1, years_back * 365)
-
-            target_date = now - timedelta(days=days_back)
-            # Set to beginning of day
-            target_date = target_date.replace(hour=0, minute=0, second=0, microsecond=0)
-
-            random_days.append(target_date)
-
-        # Process each random day
-        # Keyed by full_name to avoid duplicates. Annotated because the return
-        # value and every log line downstream inherit its type.
-        all_repos: dict[str, dict[str, Any]] = {}
+        # Names can be reused by new repositories or changed after a transfer.
+        all_repos: dict[int, dict[str, Any]] = {}
         processed_days = 0
-        errors = 0
-        self.attempts = 0
-        self.success_count = 0
 
-        for i, target_date in enumerate(random_days):
+        for i, target_date in enumerate(days):
             self.attempts += 1
             # Format the date string for logging
             day_str = target_date.strftime("%Y-%m-%d")
-            self.logger.info("Processing day %s/%s: %s", i + 1, days_to_sample, day_str)
+            self.logger.info("Processing day %s/%s: %s", i + 1, len(days), day_str)
 
-            day_repos: dict[str, dict[str, Any]] = {}
+            day_repos: dict[int, dict[str, Any]] = {}
             day_events_processed = 0
-            day_events_skipped = 0
-            day_events_error = 0
             day_process_start = time.time()
 
             # GH Archive publishes hourly files ({date}-{hour}.json.gz);
             # there is no consolidated daily file.
-            archive_date = target_date.strftime("%Y-%m-%d")
-            hours = list(range(24))
+            hours = [hour] if hour is not None else list(range(24))
             if hours_per_day is not None:
-                hours = sorted(random.sample(hours, min(hours_per_day, 24)))
-            hours_processed = 0
-            for hour in hours:
-                archive_url = (
-                    f"https://data.gharchive.org/{archive_date}-{hour}.json.gz"
+                hours = sorted(self._rng.sample(hours, min(hours_per_day, 24)))
+            for archive_hour in hours:
+                url = f"https://data.gharchive.org/{day_str}-{archive_hour}.json.gz"
+                day_events_processed += self._read_hour(
+                    url, day_str, event_types, day_repos
                 )
-                try:
-                    response = requests.get(archive_url, stream=True, timeout=30)
-                    if response.status_code != HTTP_OK:
-                        self.logger.warning(
-                            "Failed to download archive %s: HTTP %s",
-                            archive_url,
-                            response.status_code,
-                        )
-                        continue
-
-                    with gzip.GzipFile(fileobj=response.raw) as f:
-                        for line in f:
-                            try:
-                                event = json.loads(line.decode("utf-8"))
-                                day_events_processed += 1
-
-                                # Only process specified event types
-                                event_type = event.get("type")
-                                if event_type not in event_types:
-                                    day_events_skipped += 1
-                                    continue
-
-                                # Add an additional check to only record CreateEvent
-                                # repositories if CreateEvent is the ONLY type in
-                                # event_types
-                                if event_types == ["CreateEvent"] and not (
-                                    # Only actual repository-creation events
-                                    event_type == "CreateEvent"
-                                    and event.get("payload", {}).get("ref_type")
-                                    == "repository"
-                                ):
-                                    day_events_skipped += 1
-                                    continue
-
-                                # Extract repo information
-                                repo = event.get("repo", {})
-                                repo_name = repo.get("name")
-
-                                # Skip if no valid repo name
-                                if not repo_name or "/" not in repo_name:
-                                    day_events_skipped += 1
-                                    continue
-
-                                # Skip if we already have this repo
-                                if repo_name in day_repos:
-                                    day_events_skipped += 1
-                                    continue
-
-                                # Get additional repo information
-                                owner, name = repo_name.split("/", 1)
-
-                                repo_data: dict[str, Any] = {
-                                    "full_name": repo_name,
-                                    "name": name,
-                                    "owner": owner,
-                                    "html_url": f"https://github.com/{repo_name}",
-                                    "created_at": event.get("created_at"),
-                                    "sampled_from": day_str,
-                                    "event_type": event.get("type"),
-                                }
-
-                                # Store repo in our day collection
-                                day_repos[repo_name] = repo_data
-
-                            except json.JSONDecodeError:
-                                day_events_error += 1
-                                continue
-                            except Exception as e:
-                                day_events_error += 1
-                                self.logger.warning("Error processing event: %s", e)
-                                continue
-                    hours_processed += 1
-
-                except Exception as e:
-                    self.logger.warning(
-                        "Error processing archive %s: %s", archive_url, e
-                    )
-
-            if hours_processed == 0:
-                self.logger.warning("No archive hours processed for %s", day_str)
-                errors += 1
-                continue
 
             if (
                 not day_repos
@@ -285,27 +246,24 @@ class GHArchiveSampler(BaseSampler):
 
             # Randomly sample repositories for this day
             day_repos_list = list(day_repos.values())
-            random.shuffle(day_repos_list)
+            self._rng.shuffle(day_repos_list)
             sampled_day_repos = day_repos_list[:repos_per_day]
 
             # Add sampled repos to overall collection
             for repo_data in sampled_day_repos:
-                all_repos[repo_data["full_name"]] = repo_data
+                all_repos[repo_data["id"]] = repo_data
 
             day_process_time = time.time() - day_process_start
             processed_days += 1
             self.success_count += 1
 
             self.logger.info(
-                "Found %s repositories from %s (%s/24 hours, %s events "
-                "in %.2fs, skipped %s, errors %s)",
+                "Found %s repositories from %s (%s/24 hours, %s events in %.2fs)",
                 len(sampled_day_repos),
                 day_str,
-                hours_processed,
+                len(hours),
                 day_events_processed,
                 day_process_time,
-                day_events_skipped,
-                day_events_error,
             )
 
             # Log progress towards overall target
@@ -331,19 +289,16 @@ class GHArchiveSampler(BaseSampler):
         # Log summary
         self.logger.info(
             "Completed archive sampling in %.2fs: %s repositories from "
-            "%s days (errors: %s, rate: %.2f days/s, %.2f repos/s)",
+            "%s days (rate: %.2f days/s, %.2f repos/s)",
             elapsed,
             len(result_repos),
             processed_days,
-            errors,
             days_per_second,
             repos_per_second,
         )
 
         # Randomize the final list to avoid time-based patterns
-        if self._seed is not None:
-            random.seed(self._seed)
-        random.shuffle(result_repos)
+        self._rng.shuffle(result_repos)
 
         # Limit to requested sample size
         result = result_repos[:n_samples]

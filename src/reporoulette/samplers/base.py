@@ -22,6 +22,17 @@ DEFAULT_MAX_RETRIES = 3
 DEFAULT_TIMEOUT = 10
 
 
+THRESHOLDS = {
+    "min_stars": "stargazers_count",
+    "min_forks": "forks_count",
+    "min_size_kb": "size",
+}
+COMMON_FILTERS = frozenset({"owner", "max_repos"})
+METADATA_FILTERS = COMMON_FILTERS.union(
+    THRESHOLDS, {"language", "languages", "created_after", "created_before"}
+)
+
+
 class BaseSampler(ABC):
     """Base class for all repository samplers."""
 
@@ -29,6 +40,7 @@ class BaseSampler(ABC):
         self,
         token: str | None = None,
         rate_limit_safety: int = DEFAULT_RATE_LIMIT_SAFETY,
+        seed: int | None = None,
     ) -> None:
         """Store the token and rate-limit margin shared by every sampler.
 
@@ -36,7 +48,10 @@ class BaseSampler(ABC):
             token: GitHub API token; unauthenticated when omitted.
             rate_limit_safety: Stop sampling when this many API calls remain
                 in the current rate-limit window.
+            seed: Seed for this instance only.
         """
+        self._seed = seed
+        self._rng = random.Random(seed)
         self.token: str | None = token
         self.rate_limit_safety: int = rate_limit_safety
         # Which rate-limit bucket this sampler's requests draw from;
@@ -109,6 +124,19 @@ class BaseSampler(ABC):
             value = value.replace(tzinfo=UTC)
         return value
 
+    _supported_filters = COMMON_FILTERS
+
+    def _validate_filters(self, filters: dict[str, Any]) -> None:
+        """Reject unknown or unavailable criteria before contacting a service."""
+        unsupported = filters.keys() - self._supported_filters
+        if unsupported:
+            names = ", ".join(sorted(unsupported))
+            raise ValueError(f"{type(self).__name__} cannot filter by {names}")
+        if "max_repos" in filters and (
+            type(filters["max_repos"]) is not int or filters["max_repos"] < 0
+        ):
+            raise ValueError("max_repos must be a nonnegative integer")
+
     def _filter_repos(
         self, repos: list[dict[str, Any]], **filters: Any
     ) -> list[dict[str, Any]]:
@@ -118,10 +146,8 @@ class BaseSampler(ABC):
         min_size_kb (>= thresholds), languages / language (case-insensitive
         membership), owner (exact login), created_after / created_before
         (ISO strings or datetimes), and max_repos (seeded random subsample).
-        If no repository in the input carries the field a filter needs
-        (e.g. BigQuery and GH Archive results have no star or language
-        data), that filter is skipped with a warning rather than dropping
-        every repository. Unknown filter names are ignored with a warning.
+        All methods support owner and max_repos. Only GitHub metadata
+        results support the remaining criteria here.
 
         Args:
             repos: List of repository data to filter
@@ -133,21 +159,13 @@ class BaseSampler(ABC):
         if not filters:
             return repos
 
-        filtered = list(repos)
-
-        threshold_fields = {
-            "min_stars": "stargazers_count",
-            "min_forks": "forks_count",
-            "min_size_kb": "size",
-        }
-        for key, field in threshold_fields.items():
+        self._validate_filters(filters)
+        filtered: list[dict[str, Any]] = list(repos)
+        for key, field in THRESHOLDS.items():
             if key not in filters:
                 continue
-            if not any(field in r for r in filtered):
-                self.logger.warning(
-                    "Filter '%s' skipped: no repository has a '%s' field", key, field
-                )
-                continue
+            if any(field not in r for r in filtered):
+                raise ValueError(f"Missing {field} for {key}")
             threshold = filters[key]
             filtered = [r for r in filtered if r.get(field, 0) >= threshold]
 
@@ -155,17 +173,14 @@ class BaseSampler(ABC):
         if filters.get("language"):
             wanted_languages.append(filters["language"])
         if wanted_languages:
-            if not any("language" in r for r in filtered):
-                self.logger.warning(
-                    "Filter 'languages' skipped: no repository has a 'language' field"
-                )
-            else:
-                wanted = {str(lang).lower() for lang in wanted_languages}
-                filtered = [
-                    r
-                    for r in filtered
-                    if r.get("language") and str(r["language"]).lower() in wanted
-                ]
+            if any("language" not in r for r in filtered):
+                raise ValueError("Missing language for language filter")
+            wanted = {str(lang).lower() for lang in wanted_languages}
+            filtered = [
+                r
+                for r in filtered
+                if r.get("language") and str(r["language"]).lower() in wanted
+            ]
 
         if "owner" in filters:
             filtered = [r for r in filtered if self._owner_login(r) == filters["owner"]]
@@ -187,26 +202,8 @@ class BaseSampler(ABC):
             ]
 
         if "max_repos" in filters and len(filtered) > filters["max_repos"]:
-            seed = getattr(self, "_seed", None)
-            if seed is not None:
-                random.seed(seed)
-            random.shuffle(filtered)
+            self._rng.shuffle(filtered)
             filtered = filtered[: filters["max_repos"]]
-
-        known = {
-            "min_stars",
-            "min_forks",
-            "min_size_kb",
-            "languages",
-            "language",
-            "owner",
-            "created_after",
-            "created_before",
-            "max_repos",
-        }
-        for key in filters:
-            if key not in known:
-                self.logger.warning("Unknown filter '%s' ignored", key)
 
         return filtered
 
@@ -266,6 +263,8 @@ class BaseSampler(ABC):
         min_wait: float | None = None,
         timeout: int | None = None,
         max_retries: int | None = None,
+        *,
+        reserve: int = 0,
     ) -> requests.Response | None:
         """Make a rate-limited request to GitHub API.
 
@@ -274,6 +273,7 @@ class BaseSampler(ABC):
             min_wait: Minimum wait time between requests (uses default if None)
             timeout: Request timeout in seconds (uses default if None)
             max_retries: Maximum retries for rate limit exceeded (uses default if None)
+            reserve: Extra requests to keep available for a later sampling step.
 
         Returns:
             Response object or None if failed
@@ -288,7 +288,9 @@ class BaseSampler(ABC):
 
         headers = self._get_headers()
 
-        return self._attempt_request(url, headers, timeout, min_wait, max_retries)
+        return self._attempt_request(
+            url, headers, timeout, min_wait, max_retries, reserve
+        )
 
     def _attempt_request(
         self,
@@ -297,12 +299,13 @@ class BaseSampler(ABC):
         timeout: int,
         min_wait: float,
         max_retries: int,
+        reserve: int,
     ) -> requests.Response | None:
         """Helper method to reduce complexity of _make_github_request."""
         for attempt in range(max_retries + 1):
             # Check the bucket this sampler's requests actually draw from
             remaining = self._check_rate_limit(self.rate_limit_resource)
-            if remaining is not None and remaining <= self.rate_limit_safety:
+            if remaining is not None and remaining <= self.rate_limit_safety + reserve:
                 self.logger.warning(
                     "Approaching GitHub API rate limit (%s remaining). "
                     "Request aborted for safety.",

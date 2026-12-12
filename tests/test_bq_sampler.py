@@ -84,13 +84,20 @@ class TestBigQuerySamplerQueries(unittest.TestCase):
         self.assertIn("`githubarchive.day.2*`", query)
         self.assertNotIn("`githubarchive.day.*`", query)
 
-    def test_day_query_dedups_by_repo_name(self):
+    def test_day_query_dedups_by_repo_id(self):
         query = self.all_queries(self.sampler)["day"]
-        self.assertIn("GROUP BY repo.name", query)
+        self.assertIn("PARTITION BY repo.id", query)
+        count = self.all_queries(self.sampler)["count"]
+        self.assertIn("COUNT(DISTINCT repo.id)", count)
+        for sql in (query, count):
+            self.assertIn("public IS TRUE", sql)
+            self.assertIn("repo.id > 0", sql)
+            self.assertIn("repo.name LIKE '%/%'", sql)
 
     def test_combined_query_dedups_across_days(self):
         query = self.all_queries(self.sampler)["combined"]
-        self.assertIn("GROUP BY full_name", query)
+        self.assertIn("PARTITION BY id", query)
+        self.assertNotIn("ANY_VALUE", query)
 
     def test_union_operands_are_parenthesized(self):
         # Regression: day subqueries end in ORDER BY ... LIMIT, and BigQuery
@@ -162,11 +169,11 @@ class TestBigQuerySamplerSampleByDay(unittest.TestCase):
         self.assertEqual(sampler.attempts, 2)
         self.assertEqual(sampler.success_count, 2)
 
-    def test_filter_kwargs_do_not_wipe_results(self):
-        # Regression: filter_repos used to match kwargs against nonexistent
-        # fields ('min_stars') and return [] for any filtered BigQuery sample.
-        _, results = self.run_sample(min_stars=10)
-        self.assertEqual(len(results), 5)
+    def test_metadata_filter_rejected_before_query(self):
+        sampler = make_offline_sampler()
+        with pytest.raises(ValueError, match="min_stars"):
+            sampler.sample_by_day(min_stars=10)
+        sampler.client.query.assert_not_called()
 
     def test_owner_filter_applies(self):
         _, results = self.run_sample(owner="owner3")
@@ -336,3 +343,116 @@ class TestBigQuerySamplerLive(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_empty_day_query_replaces_results():
+    sampler = make_offline_sampler()
+    counts = [{"sample_day": "20250301", "repo_count": 1}]
+    rows = [{"full_name": "alice/demo"}]
+    with patch.object(sampler, "_execute_query", side_effect=[counts, rows, []]):
+        first = sampler.sample_by_day(1)
+        assert sampler.sample_by_day(1) == []
+    assert sampler.results == []
+    assert first == [{"full_name": "alice/demo"}]
+
+
+def test_empty_query_is_success_then_failure_propagates():
+    sampler = make_offline_sampler()
+    sampler.client.query.side_effect = [FakeQueryJob([]), RuntimeError("quota")]
+    assert sampler.sample() == []
+    assert sampler.success_count == 1
+    sampler.results = [{"id": 9}]
+    with pytest.raises(RuntimeError, match="quota"):
+        sampler.sample()
+    assert sampler.results == []
+    assert sampler.attempts == 1
+    assert sampler.success_count == 0
+
+
+def test_failed_result_iteration_cannot_look_empty():
+    sampler = make_offline_sampler()
+    sampler.client.query.return_value.result.side_effect = TimeoutError("job")
+    with pytest.raises(TimeoutError, match="job"):
+        sampler.sample_active()
+    assert sampler.success_count == 0
+
+
+def test_bad_population_never_starts_query():
+    sampler = make_offline_sampler()
+    with pytest.raises(ValueError, match="population"):
+        sampler.sample(population="unsupported")
+    sampler.client.query.assert_not_called()
+
+
+@pytest.mark.integration
+def test_bigquery_rename_and_reused_name():
+    """Execute generated SQL over literal records with no table scan."""
+
+    from google.cloud import bigquery
+
+    sampler = make_offline_sampler()
+    days = ["20240101", "20240102"]
+    sampler._random_day_suffixes = MagicMock(return_value=[day[1:] for day in days])
+    fixture = """
+    WITH events AS (
+        SELECT SUBSTR(day, 2) AS _TABLE_SUFFIX,
+               STRUCT(rid AS id, label AS name) AS repo,
+               TIMESTAMP(daytime) AS created_at, kind AS type, visible AS public
+        FROM UNNEST([
+          STRUCT('20240101' AS day, 7 AS rid, 'a/orig' AS label,
+                 '2024-01-01 01:00:00' AS daytime,
+                 'PushEvent' AS kind, TRUE AS visible),
+          ('20240101', 7, 'b/new', '2024-01-01 02:00:00', 'WatchEvent', TRUE),
+          ('20240101', 8, 'a/orig', '2024-01-01 03:00:00', 'PushEvent', TRUE),
+          ('20240101', 9, 'a/private', '2024-01-01 04:00:00', 'PushEvent', FALSE),
+          ('20240102', 7, 'b/new', '2024-01-02 01:00:00', 'WatchEvent', TRUE)
+        ])
+    )
+    """
+    client = bigquery.Client(project=os.environ.get("GOOGLE_PROJECT_ID"))
+
+    def run(sql):
+        assert "githubarchive" not in sql
+        sql = fixture + sql
+        dry = client.query(sql, job_config=bigquery.QueryJobConfig(dry_run=True))
+        assert dry.total_bytes_processed == 0
+        return list(
+            client.query(
+                sql, job_config=bigquery.QueryJobConfig(maximum_bytes_billed=1)
+            ).result()
+        )
+
+    counts = run(
+        sampler._build_count_query(2, 1).replace("`githubarchive.day.2*`", "events")
+    )
+    assert [(r.sample_day, r.repo_count) for r in counts] == [
+        (days[0], 2),
+        (days[1], 1),
+    ]
+    parts = []
+    for i, row in enumerate(counts):
+        day = days[i]
+        sql = sampler._build_day_query(dict(row) | {"samples_to_take": 10}, i)
+        parts.append(
+            sql.replace(
+                f"`githubarchive.day.{day}`",
+                f"(SELECT * FROM events WHERE _TABLE_SUFFIX='{day[1:]}')",  # noqa: S608
+            )
+        )
+    result = run(sampler._combine_day_queries(parts, 10))
+    assert sorted(
+        (r.id, r.full_name, r.event_type, r.sampled_from) for r in result
+    ) == [
+        (7, "a/orig", "PushEvent", days[0]),
+        (8, "a/orig", "PushEvent", days[0]),
+    ]
+
+
+def test_commit_window_preserves_instant():
+    from datetime import datetime
+
+    sampler = make_offline_sampler()
+    start = datetime.fromisoformat("2025-02-01T18:00:01.123456+05:30")
+    with patch.object(sampler, "_execute_query", return_value=[]) as run:
+        sampler.sample_active(1, created_after=start)
+    assert "2025-02-01 12:30:01.123456+00:00" in run.call_args.args[0]

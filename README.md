@@ -1,209 +1,181 @@
-## RepoRoulette 🎲: Randomly Sample Repositories from GitHub
+# RepoRoulette
 
-> Spin the wheel and see which GitHub repositories you get!
-
-[![PyPI version](https://img.shields.io/pypi/v/reporoulette.svg)](https://pypi.org/project/reporoulette/)
+[![PyPI](https://img.shields.io/pypi/v/reporoulette.svg)](https://pypi.org/project/reporoulette/)
 [![Python](https://img.shields.io/pypi/pyversions/reporoulette.svg)](https://pypi.org/project/reporoulette/)
-[![License](https://img.shields.io/pypi/l/reporoulette.svg)](https://pypi.org/project/reporoulette/)
-[![Downloads](https://static.pepy.tech/badge/reporoulette)](https://pepy.tech/project/reporoulette)
 [![CI](https://github.com/gojiplus/reporoulette/actions/workflows/ci.yml/badge.svg)](https://github.com/gojiplus/reporoulette/actions/workflows/ci.yml)
 
-## 🚀 Installation
+RepoRoulette draws random samples of public GitHub repositories and activity.
+Use a repository inventory to study what existed at a point in time.
+Use [GH Archive](https://www.gharchive.org/) events to study what happened
+during a period.
+
+Suppose project A received three pushes on Monday and one on Tuesday.
+Project B received one on Monday. **How likely is a single draw to select A?**
+
+| What gets one chance? | A | B | Chance of drawing A | `population` |
+|---|---:|---:|---:|---|
+| Each repository with a push | 1 | 1 | 1/2 | `"active"` |
+| Each repository on each UTC day it received a push | 2 | 1 | 2/3 | `"repo_day"` |
+| Each push event | 4 | 1 | 4/5 | `"push"` |
+
+If you're estimating the fraction of active repositories that use Python,
+choose `"active"`. If you're estimating the fraction of pushes that went
+to Python repositories, choose `"push"` and keep repeated repository IDs.
+
+## Install
+
+Use Python 3.13 or later. If you use 0.6, see **Upgrading from 0.6** below.
 
 ```bash
-# Using pip
-pip install reporoulette
-
-# From source
-git clone https://github.com/gojiplus/reporoulette.git
-cd reporoulette
-pip install -e .
+python -m pip install reporoulette
 ```
 
-## 📖 Sampling Methods
+## Try it offline
 
-RepoRoulette provides three distinct methods for random GitHub repository sampling:
+The inventory below contains two distinct public repositories. ID 7 appears
+twice and ID 9 is private. Drawing one repository gives each eligible ID a
+50% chance of inclusion.
 
-### What population does each sampler draw from?
+```pycon
+>>> from datetime import UTC, datetime
+>>> from reporoulette import sample_snapshot
+>>> inventory = [
+...     {"id": 7, "visibility": "public"},
+...     {"id": 7, "visibility": "public"},
+...     {"id": 8, "visibility": "public"},
+...     {"id": 9, "visibility": "private"},
+... ]
+>>> result = sample_snapshot(
+...     inventory, as_of=datetime(2024, 1, 15, tzinfo=UTC), n_samples=1, seed=42
+... )
+>>> result["samples"]
+[{'repo_id': 7}]
+>>> result["population_size"], result["inclusion_probability"]
+(2, 0.5)
 
-The four samplers draw from different populations, and only one is (approximately) uniform over all repositories. Pick the one whose population matches your research question:
-
-- **IDSampler** — ≈ uniform over all existing public repositories with ID ≤ `max_id`. The closest thing to a true random sample of GitHub; the cost is a moderate hit rate (~37% measured live in 2026; the rest are deleted, private, or unassigned IDs). The default `max_id` is a dated constant — call `update_max_id()` (one API call) to cover the newest repositories.
-- **TemporalSampler** — repositories *pushed* on randomly chosen days. A repository active on many days has proportionally more chances of being sampled, so the sample is biased toward actively maintained projects. The GitHub Search API also caps results at 1,000 per query, so on high-activity days only the most recently updated 1,000 repositories are reachable.
-- **BigQuerySampler** — repositories generating GH Archive *events* on sampled days. Event-based, so also biased toward active repositories.
-- **GHArchiveSampler** — with the default `CreateEvent` filter, repositories *created* on sampled days; with other event types, an activity-biased event population like the BigQuery sampler. Two caveats: (1) GitHub's Events API change of **2025-10-07** removed repository-creation events from the public feed, so the default population is empty for days after that date — no repository created since then is reachable; (2) GH Archive publishes hourly files, and `hours_per_day` trades bandwidth for population: the default (all 24 hours) samples the true day population at ~2 GB/day, while `hours_per_day=H` downloads only H files but redefines the population to repositories active in the sampled hours (over-representing low-traffic hours, the same bias structure as the per-day cap).
-
-### 1. 🎯 ID-Based Sampling
-
-Uses GitHub's sequential repository ID system to generate truly random samples by probing random IDs from the valid ID range. The downside of using the method is that the hit rate can be low (as many IDs are invalid, partly because the repo. is private or abandoned, etc.) And any filtering on repo. characteristics must wait till you have the names.
-
-The function will continue to sample till either `max_attempts` or till `n_samples`. You can pass the `seed` for reproducibility.
-
-```python
-from reporoulette import IDSampler
-
-# Initialize the sampler
-sampler = IDSampler(token="your_github_token")
-
-# Get 50 random repositories
-repos = sampler.sample(n_samples=50)
-
-# Print basic stats
-print(f"Success rate: {sampler.success_rate:.2f}%")
-print(f"Samples collected: {len(repos)}")
 ```
 
-### 2. ⏱️ Temporal Sampling
+Supply the inventory you actually observed at `as_of`. An old date alone
+cannot recover repositories that have since disappeared.
 
-Randomly selects days within a specified date range and retrieves repositories updated during those periods using weighted sampling based on repository activity.
+## Sample a historical window
 
-```python
-from reporoulette import TemporalSampler
-from datetime import datetime, timedelta
-
-# Define a date range (last 3 months)
-end_date = datetime.now()
-start_date = end_date - timedelta(days=90)
-
-# Initialize the sampler
-sampler = TemporalSampler(
-    token="your_github_token", start_date=start_date, end_date=end_date
-)
-
-# Get 100 random repositories
-repos = sampler.sample(n_samples=100)
-
-# Get repositories with specific characteristics
-filtered_repos = sampler.sample(
-    n_samples=50,
-    min_stars=10,
-    language="python",  # Note: single language, not list
-)
-```
-
-### 3. 🔍 BigQuery Sampling
-
-The `BigQuerySampler` leverages Google BigQuery's public GitHub dataset to sample repositories with advanced filtering capabilities.
-
-#### Setup for BigQuery Sampler
-
-1. **Create a Google Cloud Platform (GCP) project**:
-   - Go to the [GCP Console](https://console.cloud.google.com/)
-   - Create a new project
-
-2. **Enable the BigQuery API**:
-   - In your project, go to "APIs & Services" > "Library"
-   - Search for "BigQuery API" and enable it
-
-3. **Create a service account**:
-   - Go to "IAM & Admin" > "Service Accounts"
-   - Create a new service account
-   - Grant it the "BigQuery User" role
-   - Create and download a JSON key file
-
-4. **Install required dependencies**:
-   ```bash
-   pip install google-cloud-bigquery google-auth
-   ```
-
-5. **Using BigQuerySampler**:
+Download [one hour of GH Archive](https://data.gharchive.org/2024-01-15-12.json.gz)
+into the current directory. Keep its filename, `2024-01-15-12.json.gz`.
+The following call samples 100 distinct repositories that received a public
+push between noon and 1 p.m. UTC on January 15, 2024.
 
 ```python
-from reporoulette import BigQuerySampler
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
-# Initialize with service account credentials
-sampler = BigQuerySampler(
-    credentials_path="path/to/your-service-account-key.json",
-    project_id="your-gcp-project-id",
+from reporoulette import sample_population
+
+start = datetime(2024, 1, 15, 12, tzinfo=UTC)
+result = sample_population(
+    Path("."),
+    population="active",
+    start=start,
+    end=start + timedelta(hours=1),
+    n_samples=100,
     seed=42,
 )
-
-# Sample active repositories with commits in the last year
-active_repos = sampler.sample(
-    n_samples=50,
-    population="active",
-    languages=["Python", "JavaScript"],  # Optional language filter
-)
-
-# Sample repositories across random days
-random_repos = sampler.sample_by_day(n_samples=50, days_to_sample=10, years_back=5)
-
-# Get language information for sampled repositories
-languages = sampler.get_languages(random_repos)
-
-# Print results
-for repo in random_repos:
-    print(f"Repository: {repo['full_name']}")
-    repo_languages = languages.get(repo["full_name"], [])
-    if repo_languages:
-        print(f"Primary language: {repo_languages[0]['language']}")
-    print("---")
+print(result["population_size"], len(result["samples"]))
+# 75756 100
 ```
 
-**Advantages:**
-- Handles large sample sizes efficiently
-- Powerful filtering and stratification options
-- Not limited by GitHub API rate limits
-- Access to historical data
+Use `population="entry"` to sample repository creations. This excludes branch
+and tag creations. A gap in recorded creation events can look like zero entry.
+Check coverage before comparing periods.
 
-**Limitations:**
-- Could be expensive
-- Requires Google Cloud Platform account and billing
-- Dataset may have a slight delay (typically 24-48 hours)
+You can also supply an iterable of raw event mappings. Each eligible record
+needs `type`, `public`, `created_at` and a nested `repo` with a numeric `id`.
+Push sampling also needs the event `id`. Entry sampling needs `payload.ref_type`.
 
-### 4. GH Archive Sampler
+### Interpret the result
 
-The `GHArchiveSampler` fetches repositories by sampling events from [GitHub Archive](https://www.gharchive.org/), a project that records the public GitHub timeline.
+- **Window.** The start is included and the end is excluded. Use timezone-aware
+  timestamps. RepoRoulette groups days in UTC.
+- **Coverage.** The denominator counts distinct eligible keys in the data you
+  supplied. Missing hourly files raise an error. A complete set of files can
+  still omit events. For an iterable, check coverage yourself.
+- **Probability.** Sampling is uniform without replacement. If the observed
+  population has N keys and the call returns n rows, each key has probability
+  n/N of inclusion. An oversized request returns every key. An empty population
+  returns an empty list and `None` for the probability.
+- **Identity.** Names change and can be reused. Join on `repo_id`. Record when
+  you measured stars or language, and report IDs you could no longer look up.
+- **Resources.** SQLite stores distinct keys in a temporary index. Allow disk
+  space for all keys, even for a small draw. The same keys, seed and Python
+  version give the same sample regardless of input order.
+
+## Read the same events from BigQuery
+
+Install `python -m pip install "reporoulette[bigquery]"` and configure
+[Google Cloud credentials](https://cloud.google.com/docs/authentication/provide-credentials-adc).
+This example estimates bytes without reading result rows.
 
 ```python
-from reporoulette import GHArchiveSampler
+from datetime import UTC, datetime
 
-# Initialize with optional parameters
-sampler = GHArchiveSampler(seed=42)  # Set seed for reproducibility
+from google.cloud import bigquery
 
-# Sample repositories
-repos = sampler.sample(
-    n_samples=100,  # Number of repositories to sample
-    days_to_sample=5,  # Number of random days to sample from
-    repos_per_day=20,  # Repositories to sample per day
-    years_back=2,  # How many years to look back
-    event_types=[
-        "PushEvent",
-        "CreateEvent",
-        "PullRequestEvent",
-    ],  # Event types to consider
+from reporoulette import BigQueryArchive
+
+source = BigQueryArchive(bigquery.Client(), maximum_bytes_billed=500_000_000)
+window = dict(
+    population="active",
+    start=datetime(2024, 1, 15, 12, tzinfo=UTC),
+    end=datetime(2024, 1, 16, 1, tzinfo=UTC),
 )
-
-# Access results
-for repo in repos:
-    print(f"Repository: {repo['full_name']}")
-    print(f"Event Type: {repo['event_type']}")
-    print(f"Sampled From: {repo['sampled_from']}")
-    print("---")
+print(source.estimate_bytes(**window))
 ```
 
+To run a **billable query**, call
+`sample_population(source, **window, n_samples=100, seed=42)` after importing
+`sample_population`. BigQuery applies the byte ceiling to the query.
+RepoRoulette reads every overlapping day table and streams matching rows
+into the same local index as the file reader. Smaller draws do not reduce
+the scan. Entry queries read the event payload and can cost considerably more.
 
-## 📊 Example Use Cases
+## Sample directly from a service
 
-- **Academic Research**: Study coding practices across different languages and communities
-- **Learning Resources**: Discover diverse code examples for education
-- **Data Science**: Build datasets for machine learning models about code patterns
-- **Trend Analysis**: Identify emerging technologies and practices
-- **Security Research**: Find vulnerability patterns across repository types
+Use the network shortcut when you need live metadata or want to probe a
+subset of days. This example tries up to 100 IDs. IDs can repeat and
+fewer than ten may qualify.
 
-## 🤝 Contributing
+```python
+from reporoulette import sample
 
-Contributions are welcome! Please feel free to submit a Pull Request.
+result = sample(method="id", n_samples=10, max_attempts=100)
+print(len(result["samples"]))
+```
 
-## 📜 License
+| Method | What it samples | Main limitation |
+|---|---|---|
+| `id` | Public repositories found by random ID probes | The ID bounds and failed lookups limit coverage. |
+| `temporal` | Repositories by latest push indexed by GitHub Search | A newer push removes a repository from an older window. Search exposes at most 1,000 results per query. |
+| `archive` | Events on selected days or hours | A per-day cap changes selection probabilities. |
+| `bigquery` | Selected archive days or the public commits dataset | Its `active` option uses commit times. Use `sample_population` for recorded pushes. |
 
-This project is licensed under the MIT License - see the LICENSE file for details.
+Temporal search counts matches on randomly selected UTC days, then fetches
+whole pages. The search quota can limit how many days it checks. A page
+can put the result over the requested size.
 
-## 🔗 Related Projects
+## Upgrading from 0.6
 
-- [GitHub Archive](https://www.githubarchive.org/) - Archive of public GitHub timeline
-- [PyGithub](https://github.com/PyGithub/PyGithub) - Python library for the GitHub API
+- Use Python 3.13 or later. Replace `sample(n_samples=10)` with
+  `sample(method="temporal", n_samples=10)` to keep latest-push search.
+- Read `event_at` in archive and BigQuery day results. The timestamp describes
+  the event. It may be years after the repository was created.
+- Remove unsupported filters. Archive and BigQuery day results support
+  `owner` and `max_repos` as post-sampling filters. Unknown options raise.
+- Handle failed queries and missing archive hours as exceptions. A successful
+  call can return zero matches.
+- Expect some seeded results to change. Bounds, filters and dates now apply
+  consistently through the shortcut. Samplers have independent random state
+  and archive sampling deduplicates by repository ID.
 
----
-
-Built with ❤️ by Gojiplus
+[Documentation](https://gojiplus.github.io/reporoulette/) ·
+[Source](https://github.com/gojiplus/reporoulette) ·
+[MIT license](https://github.com/gojiplus/reporoulette/blob/main/LICENSE)

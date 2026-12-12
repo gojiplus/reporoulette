@@ -1,26 +1,27 @@
 ID Sampler
 ==========
 
-The ID-based sampler uses GitHub's sequential repository ID system to generate truly random samples by probing random IDs from the valid ID range.
+Each attempt draws an integer uniformly between ``min_id`` and ``max_id``,
+including both endpoints. The same ID can be drawn twice. Only confirmed
+public repositories qualify. Deleted IDs and failed lookups consume attempts.
 
 .. autoclass:: reporoulette.IDSampler
    :members:
    :undoc-members:
    :show-inheritance:
 
-Advantages
-----------
+Filters
+-------
 
-- Truly random sampling across all public repositories
-- Simple and straightforward approach
-- Good for unbiased statistical sampling
+Only matching repositories count toward ``n_samples``. The sampler stops at
+``max_attempts`` even if too few repositories match. The success rate measures
+successful HTTP lookups, including repositories rejected by the filters.
 
-Disadvantages
--------------
-
-- Low hit rate due to many invalid IDs (private/deleted repos)
-- Any filtering must be done after sampling
-- Limited by GitHub API rate limits
+Use ``owner`` for an exact login, ``language`` or ``languages`` for a
+case-insensitive match, and ``min_stars``, ``min_forks`` or ``min_size_kb``
+for inclusive thresholds. The creation bounds ``created_after`` and
+``created_before`` include their endpoints. A date without a time means
+midnight UTC. The optional ``max_repos`` cap applies after collection.
 
 Usage Example
 -------------
@@ -29,10 +30,5 @@ Usage Example
 
    from reporoulette import IDSampler
 
-   # Direct usage
-   sampler = IDSampler(token="your_github_token")
-   repos = sampler.sample(n_samples=10)
-
-   # Using convenience function
-   from reporoulette import sample
-   results = sample(method='id', n_samples=10)
+   sampler = IDSampler(seed=42)
+   repos = sampler.sample(n_samples=10, language="Python", max_attempts=40)

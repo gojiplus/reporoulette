@@ -1,6 +1,8 @@
 import logging
 import unittest
 
+import pytest
+
 from reporoulette.samplers.id_sampler import IDSampler
 
 FIELD_ALIASES = {
@@ -80,28 +82,16 @@ class TestSharedFilterRepos(unittest.TestCase):
         self.assertEqual([r["name"] for r in self.filter(repos, owner="alice")], ["a"])
         self.assertEqual([r["name"] for r in self.filter(repos, owner="bob")], ["b"])
 
-    def test_missing_field_skips_filter_instead_of_wiping_results(self):
-        # BigQuery/GH Archive result dicts carry no star data; before the
-        # audit fixes, min_stars matched nothing and returned [].
+    def test_unavailable_metadata_fails_closed(self):
         repos = [bq_repo("a"), bq_repo("b")]
-        with self.assertLogs("IDSampler", level="WARNING") as captured:
-            result = self.filter(repos, min_stars=5)
-        self.assertEqual(len(result), 2)
-        self.assertTrue(any("min_stars" in msg for msg in captured.output))
+        with pytest.raises(ValueError, match="min_stars"):
+            self.filter(repos, min_stars=5)
+        with pytest.raises(ValueError, match="language"):
+            self.filter(repos, languages=["Python"])
 
-    def test_missing_language_field_skips_filter(self):
-        repos = [bq_repo("a"), bq_repo("b")]
-        with self.assertLogs("IDSampler", level="WARNING") as captured:
-            result = self.filter(repos, languages=["Python"])
-        self.assertEqual(len(result), 2)
-        self.assertTrue(any("languages" in msg for msg in captured.output))
-
-    def test_unknown_filter_ignored_with_warning(self):
-        repos = [api_repo("a", stars=50)]
-        with self.assertLogs("IDSampler", level="WARNING") as captured:
-            result = self.filter(repos, min_starz=10)
-        self.assertEqual(len(result), 1)
-        self.assertTrue(any("min_starz" in msg for msg in captured.output))
+    def test_unknown_filter_raises(self):
+        with pytest.raises(ValueError, match="min_starz"):
+            self.filter([api_repo("a", stars=50)], min_starz=10)
 
     def test_created_after_and_before(self):
         repos = [
