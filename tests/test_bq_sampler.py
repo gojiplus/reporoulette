@@ -380,7 +380,7 @@ def test_failed_result_iteration_cannot_look_empty():
 def test_bad_population_never_starts_query():
     sampler = make_offline_sampler()
     with pytest.raises(ValueError, match="population"):
-        sampler.sample(population="actve")
+        sampler.sample(population="unsupported")
     sampler.client.query.assert_not_called()
 
 
