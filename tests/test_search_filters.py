@@ -137,3 +137,19 @@ def test_id_invalid_date_fails_before_any_request():
     ):
         sampler.sample(1, created_after="not-a-date", max_attempts=1, min_wait=0)
     get.assert_not_called()
+
+
+def test_empty_temporal_call_replaces_results():
+    sampler = TemporalSampler(start_date="2024-06-01", end_date="2024-06-01")
+    match = response({"total_count": 1, "items": [repo("first")]})
+    empty = response({"total_count": 0, "items": []})
+    with (
+        patch.object(sampler, "_check_rate_limit", return_value=30),
+        patch.object(
+            sampler, "_make_github_request", side_effect=[match, match, empty]
+        ),
+    ):
+        first = sampler.sample(1, days_to_sample=1)
+        assert sampler.sample(1, days_to_sample=1) == []
+    assert sampler.results == []
+    assert [row["name"] for row in first] == ["first"]

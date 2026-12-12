@@ -13,6 +13,7 @@ worse than saying so.
 
 ### Fixed
 
+- Empty temporal and day-based BigQuery samples clear `.results` without modifying previously returned lists.
 - GH Archive sampling honors `date` and `hour` in UTC, even when the requested file yields no matches.
 - ID sampling applies the shared owner, language, size and creation filters during collection and caps the final sample with `max_repos`.
 - Temporal searches preserve language names such as C++, C# and Jupyter Notebook in both the initial count and subsequent page requests.

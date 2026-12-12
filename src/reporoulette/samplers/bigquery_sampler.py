@@ -4,16 +4,10 @@ import logging
 import random
 import time
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from .base import BaseSampler
 from .bq_utils import execute_query, format_timestamp_query
-
-if TYPE_CHECKING:
-    from google.cloud import (
-        bigquery,
-    )
-    from google.oauth2 import service_account
 
 # Runtime imports with fallback
 bigquery = None
@@ -255,7 +249,8 @@ class BigQuerySampler(BaseSampler):
         day_counts = self._execute_query(count_query)
         if not day_counts:
             self.logger.warning("No repositories found for the selected days")
-            return []
+            self.results = []
+            return self.results
 
         total_repos = sum(day.get("repo_count", 0) for day in day_counts)
         for day in day_counts:

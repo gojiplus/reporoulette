@@ -356,7 +356,8 @@ class TemporalSampler(BaseSampler):
             self.logger.warning(
                 "No repositories found in any sampled days. Returning empty list."
             )
-            return []
+            self.results = []
+            return self.results
 
         # Step 3: Create probability distribution for weighted sampling
         days = list(valid_days.keys())

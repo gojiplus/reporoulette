@@ -336,3 +336,14 @@ class TestBigQuerySamplerLive(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_empty_day_query_replaces_results():
+    sampler = make_offline_sampler()
+    counts = [{"sample_day": "20250301", "repo_count": 1}]
+    rows = [{"full_name": "alice/demo"}]
+    with patch.object(sampler, "_execute_query", side_effect=[counts, rows, []]):
+        first = sampler.sample_by_day(1)
+        assert sampler.sample_by_day(1) == []
+    assert sampler.results == []
+    assert first == [{"full_name": "alice/demo"}]
