@@ -13,6 +13,7 @@ worse than saying so.
 
 ### Fixed
 
+- The `sample()` shortcut now honors constructor options such as ID bounds, temporal date ranges, and seeds across all four samplers.
 - Empty temporal and day-based BigQuery samples clear `.results` without modifying previously returned lists.
 - GH Archive sampling honors `date` and `hour` in UTC, even when the requested file yields no matches.
 - ID sampling applies the shared owner, language, size and creation filters during collection and caps the final sample with `max_repos`.

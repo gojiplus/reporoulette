@@ -18,8 +18,10 @@ Example:
 import importlib.metadata
 import logging
 import os
+from inspect import signature
 from typing import Any
 
+from .samplers.base import BaseSampler
 from .samplers.bigquery_sampler import BigQuerySampler
 from .samplers.gh_sampler import GHArchiveSampler
 from .samplers.id_sampler import IDSampler
@@ -37,6 +39,14 @@ logging.basicConfig(
 )
 
 
+_SAMPLERS: dict[str, type[BaseSampler]] = {
+    "id": IDSampler,
+    "temporal": TemporalSampler,
+    "archive": GHArchiveSampler,
+    "bigquery": BigQuerySampler,
+}
+
+
 def sample(
     method: str = "temporal",
     n_samples: int = 50,
@@ -49,7 +59,8 @@ def sample(
         method: Sampling method ('id', 'temporal', 'archive', or 'bigquery')
         n_samples: Number of repositories to sample
         token: GitHub Personal Access Token (not used for BigQuery)
-        **kwargs: Additional parameters specific to each sampler
+        **kwargs: Options declared by the selected constructor configure the
+            sampler. Remaining options go to its sample method.
 
     Returns:
         Dictionary with sampling results and stats
@@ -57,31 +68,26 @@ def sample(
     Raises:
         ValueError: If an unknown sampling method is provided
     """
-    # Use environment token if none provided
-    if token is None:
-        token = os.environ.get("GITHUB_TOKEN")
-
-    # Create the appropriate sampler
-    if method.lower() == "id":
-        sampler = IDSampler(token=token)
-    elif method.lower() == "temporal":
-        sampler = TemporalSampler(token=token)
-    elif method.lower() == "archive":
-        sampler = GHArchiveSampler()
-    elif method.lower() == "bigquery":
-        credentials_path = kwargs.pop(
-            "credentials_path", os.environ.get("GOOGLE_APPLICATION_CREDENTIALS")
-        )
-        project_id = kwargs.pop("project_id", None)
-
-        sampler = BigQuerySampler(
-            credentials_path=credentials_path, project_id=project_id
-        )
-    else:
+    sampler_class = _SAMPLERS.get(method.lower())
+    if sampler_class is None:
         raise ValueError(f"Unknown sampling method: {method}")
 
-    # Sample repositories
-    results = sampler.sample(n_samples=n_samples, **kwargs)
+    # Use each constructor as the source of truth. For example, years_back
+    # configures TemporalSampler but is a sampling option for GH Archive.
+    parameters = signature(sampler_class).parameters
+    sampling = kwargs.copy()
+    options = {key: sampling.pop(key) for key in parameters if key in sampling}
+    if "token" in parameters:
+        options["token"] = token if token is not None else os.getenv("GITHUB_TOKEN")
+    if "credentials_path" in parameters:
+        options.setdefault(
+            "credentials_path", os.getenv("GOOGLE_APPLICATION_CREDENTIALS")
+        )
+        kwargs.pop("credentials_path", None)
+        kwargs.pop("project_id", None)
+
+    sampler = sampler_class(**options)
+    results = sampler.sample(n_samples=n_samples, **sampling)
 
     # Return results and stats
     return {
