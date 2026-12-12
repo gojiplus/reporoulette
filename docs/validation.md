@@ -1,5 +1,7 @@
 # Randomization Validation Report
 
+This historical report used repository names for P1 and P3. The current validation script uses IDs because names can change or be reused. See the package guide for the independent SQL comparison.
+
 Generated 2026-07-24 15:23 by `scripts/validate_randomization.py`. All tests at alpha = 0.05. Chi-square critical values use the Wilson-Hilferty approximation; KS uses the asymptotic two-sample critical value. Aggregating draws across seeded runs treats draws as independent, which is a good approximation for sample sizes far below the population size.
 
 ## P1 - GH Archive ground-truth inclusion test (GHArchiveSampler)

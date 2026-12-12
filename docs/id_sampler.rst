@@ -11,9 +11,9 @@ The ID-based sampler uses GitHub's sequential repository ID system to generate t
 Advantages
 ----------
 
-- Truly random sampling across all public repositories
+- Uniform ID probes with replacement within the specified bounds
 - Simple and straightforward approach
-- Good for unbiased statistical sampling
+- Only confirmed public repositories qualify
 
 Disadvantages
 -------------

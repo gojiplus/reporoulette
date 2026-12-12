@@ -1,7 +1,7 @@
 Temporal Sampler
 ================
 
-The temporal sampler randomly selects days within a specified date range and retrieves repositories updated during those periods using weighted sampling based on repository activity.
+GitHub Search matches the latest indexed push. For all recorded public pushes in a historical window, use :func:`reporoulette.sample_population`.
 
 .. autoclass:: reporoulette.TemporalSampler
    :members:
@@ -12,13 +12,12 @@ Advantages
 ----------
 
 - Can filter repositories during sampling
-- Weighted approach provides more active repositories
 - Customizable date ranges
 
 Disadvantages
 -------------
 
-- May be biased toward more active repositories
+- Later pushes remove projects from earlier search windows
 - Limited by GitHub API rate limits
 - Requires careful parameter tuning
 
@@ -31,12 +30,13 @@ Usage Example
    from datetime import datetime, timedelta
 
    # Direct usage
-   sampler = TemporalSampler(token="your_github_token")
-   repos = sampler.sample(
-       n_samples=10,
+   sampler = TemporalSampler(
+       token="your_github_token",
        start_date=datetime.now() - timedelta(days=365),
        end_date=datetime.now()
    )
+
+   repos = sampler.sample(n_samples=10)
 
    # Using convenience function
    from reporoulette import sample

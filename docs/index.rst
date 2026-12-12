@@ -8,23 +8,17 @@ RepoRoulette: Randomly Sample GitHub Repositories
 
 .. automodule:: reporoulette
 
-RepoRoulette provides multiple methods for randomly sampling GitHub repositories:
+Choose what counts once
+-----------------------
 
-* **ID-based sampling**: Probes random repository IDs
-* **Temporal sampling**: Weighted sampling based on repository activity by time period
-* **BigQuery sampling**: Advanced querying using Google BigQuery's GitHub dataset
-* **GitHub Archive sampling**: Event-based sampling from GitHub Archive files
+.. include:: ../README.md
+   :parser: myst_parser.sphinx_
+   :start-after: ## Choose what counts once
+   :end-before: ## Network samplers
 
-Quick Start
------------
+.. autofunction:: reporoulette.sample_population
 
-.. code-block:: python
-
-   from reporoulette import sample
-
-   # Sample 10 repositories using temporal sampling
-   results = sample(method='temporal', n_samples=10)
-   print(f"Found {len(results['samples'])} repositories")
+.. autofunction:: reporoulette.sample_snapshot
 
 .. toctree::
    :maxdepth: 2

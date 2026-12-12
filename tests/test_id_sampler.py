@@ -181,6 +181,7 @@ class TestIDSampler(unittest.TestCase):
                 response.status_code = 200
                 response.json.return_value = {
                     "id": repo_id,
+                    "visibility": "public",
                     "name": f"repo{repo_id}",
                     "full_name": f"owner{repo_id}/repo{repo_id}",
                     "owner": {"login": f"owner{repo_id}"},

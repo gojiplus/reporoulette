@@ -11,6 +11,15 @@ worse than saying so.
 
 ## [Unreleased]
 
+### Added
+
+- Sample distinct public IDs from a dated inventory or draw repository creations, active repositories, repository-days and pushes from recorded events. Results include the observed denominator and per-unit inclusion probability.
+
+### Changed
+
+- The network shortcut requires an explicit `method`. Calls to `sample()` no longer silently select latest-push search.
+- Archive sampling and its validation use repository IDs to handle renames and reused names. ID probes require public visibility.
+
 ### Fixed
 
 - The `sample()` shortcut now honors constructor options such as ID bounds, temporal date ranges, and seeds across all four samplers.

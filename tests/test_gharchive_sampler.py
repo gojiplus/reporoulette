@@ -14,7 +14,11 @@ from reporoulette.samplers.gh_sampler import GHArchiveSampler
 def make_event(repo_name, event_type="CreateEvent", ref_type="repository"):
     event = {
         "type": event_type,
-        "repo": {"name": repo_name, "url": f"https://github.com/{repo_name}"},
+        "repo": {
+            "id": int.from_bytes(repo_name.encode()),
+            "name": repo_name,
+            "url": f"https://github.com/{repo_name}",
+        },
         "created_at": "2023-01-01T12:00:00Z",
     }
     if event_type == "CreateEvent":
@@ -246,3 +250,13 @@ class TestGHArchiveSampler(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_identity_survives_rename_and_name_reuse():
+    events = [make_event(name) for name in ("a/old", "a/new", "a/old")]
+    for row, repo_id in zip(events, [1, 1, 2], strict=True):
+        row["repo"]["id"] = repo_id
+    with patch("requests.get", return_value=archive_response(events)):
+        rows = GHArchiveSampler().sample(3, date=date(2024, 1, 15), hour=0)
+    assert sorted(row["id"] for row in rows) == [1, 2]
+    assert [row["full_name"] for row in rows] == ["a/old", "a/old"]

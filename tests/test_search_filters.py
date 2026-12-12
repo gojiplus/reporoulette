@@ -12,6 +12,7 @@ from reporoulette import IDSampler, TemporalSampler
 def repo(name, **changes):
     return {
         "id": 1,
+        "visibility": "public",
         "name": name,
         "full_name": f"alice/{name}",
         "owner": {"login": "alice"},
@@ -153,3 +154,18 @@ def test_empty_temporal_call_replaces_results():
         assert sampler.sample(1, days_to_sample=1) == []
     assert sampler.results == []
     assert [row["name"] for row in first] == ["first"]
+
+
+@pytest.mark.parametrize("visibility", ["private", "internal", None])
+def test_id_requires_public_visibility(visibility):
+    sampler = IDSampler(seed=1)
+    replies = [
+        response(repo("hidden", visibility=visibility)),
+        response(repo("visible", visibility="public")),
+    ]
+    with (
+        patch.object(sampler, "_check_rate_limit", return_value=5000),
+        patch.object(sampler, "_make_github_request", side_effect=replies),
+    ):
+        rows = sampler.sample(1, max_attempts=2)
+    assert [r["name"] for r in rows] == ["visible"]

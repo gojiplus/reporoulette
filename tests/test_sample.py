@@ -93,3 +93,8 @@ def test_new_constructor_option_needs_no_dispatch_change(monkeypatch):
         sample(method="id", region="west", min_stars=10)
     assert run.call_args.args[0].region == "west"
     assert run.call_args.kwargs == {"n_samples": 50, "min_stars": 10}
+
+
+def test_network_method_requires_explicit_choice():
+    with pytest.raises(TypeError, match="method"):
+        sample(n_samples=1)

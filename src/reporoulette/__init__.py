@@ -1,22 +1,10 @@
-"""RepoRoulette: Randomly Sample GitHub Repositories.
+"""Draw public repository samples with explicit populations.
 
-A Python library for randomly sampling GitHub repositories using multiple methods:
-- ID-based sampling: Probes random repository IDs
-- Temporal sampling: Weighted sampling based on repository activity by time period
-- BigQuery sampling: Advanced querying using Google BigQuery's GitHub dataset
-- GitHub Archive sampling: Event-based sampling from GitHub Archive files
-
-Example:
-    Hits the live GitHub API, so shown as a code block rather than a doctest::
-
-        from reporoulette import sample
-
-        results = sample(method="temporal", n_samples=10)
-        print(f"Found {len(results['samples'])} repositories")
+Use sample_snapshot for a dated inventory and sample_population for archived
+events. The sample shortcut selects a network sampler by method.
 """
 
 import importlib.metadata
-import logging
 import os
 from inspect import signature
 from typing import Any
@@ -25,6 +13,7 @@ from .samplers.base import BaseSampler
 from .samplers.bigquery_sampler import BigQuerySampler
 from .samplers.gh_sampler import GHArchiveSampler
 from .samplers.id_sampler import IDSampler
+from .samplers.populations import sample_population, sample_snapshot
 from .samplers.temporal_sampler import TemporalSampler
 
 try:
@@ -32,12 +21,6 @@ try:
 except importlib.metadata.PackageNotFoundError:
     # Package is not installed, running from source
     __version__ = "dev"
-
-# Set up logging
-logging.basicConfig(
-    level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
-)
-
 
 _SAMPLERS: dict[str, type[BaseSampler]] = {
     "id": IDSampler,
@@ -48,7 +31,7 @@ _SAMPLERS: dict[str, type[BaseSampler]] = {
 
 
 def sample(
-    method: str = "temporal",
+    method: str,
     n_samples: int = 50,
     token: str | None = None,
     **kwargs: Any,
@@ -106,4 +89,6 @@ __all__ = [
     "IDSampler",
     "TemporalSampler",
     "sample",
+    "sample_population",
+    "sample_snapshot",
 ]

@@ -10,6 +10,7 @@ import requests
 
 from ..logging_config import get_logger
 from .base import HTTP_OK, BaseSampler
+from .populations import is_public
 
 
 class IDSampler(BaseSampler):
@@ -215,6 +216,9 @@ class IDSampler(BaseSampler):
                 if response.status_code == HTTP_OK:
                     repo_json = response.json()
                     self.success_count += 1
+
+                    if not is_public(repo_json):
+                        continue
 
                     # Log repository details at debug level
                     self.logger.debug(

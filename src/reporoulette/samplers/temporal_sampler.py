@@ -1,4 +1,4 @@
-"""Sampling repositories created in randomly chosen time windows."""
+"""Sampling by the latest push indexed by GitHub Search."""
 
 import logging
 import random
@@ -12,14 +12,10 @@ from .base import HTTP_OK, BaseSampler
 
 
 class TemporalSampler(BaseSampler):
-    """Sample repositories by randomly picking days and fetching repos pushed then.
+    """Search repositories by their latest indexed push on selected days.
 
-    This sampler selects random days within a specified date range,
-    weights them by repository count, and retrieves repositories with
-    proportional sampling.
-    The population is repositories *pushed* on the sampled days, so the sample
-    is biased toward actively maintained repositories, and the Search API's
-    1,000-results-per-query cap limits coverage on high-activity days.
+    Counts influence day selection. The search cap and pagination limit
+    coverage. Earlier pushes are absent once a later push is indexed.
     """
 
     def __init__(

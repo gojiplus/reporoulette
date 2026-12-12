@@ -20,22 +20,82 @@ cd reporoulette
 pip install -e .
 ```
 
-## 📖 Sampling Methods
+## Choose what counts once
 
-RepoRoulette provides three distinct methods for random GitHub repository sampling:
+For a proportion such as the share of repositories using Python, first choose
+the denominator. Each row below defines a different question.
 
-### What population does each sampler draw from?
+| Question | Call | One draw represents |
+|---|---|---|
+| What was public when an inventory was taken? | `sample_snapshot` | One distinct public repository ID in that inventory |
+| What entered the archive during a window? | `sample_population(..., population="entry")` | One ID with a recorded repository creation |
+| Which projects received pushes? | `population="active"` | One ID with any public push |
+| Where were projects active on more days? | `population="repo_day"` | One ID and UTC date with a push |
+| Where did pushes go? | `population="push"` | One ID and push event ID |
 
-The four samplers draw from different populations, and only one is (approximately) uniform over all repositories. Pick the one whose population matches your research question:
+If A has three pushes Monday and one Tuesday, while B has one Monday,
+A has probability 1/2, 2/3 or 4/5 on one draw from the last three rows.
+Picking a day uniformly and then a repository gives 3/4 instead.
 
-- **IDSampler** — ≈ uniform over all existing public repositories with ID ≤ `max_id`. The closest thing to a true random sample of GitHub; the cost is a moderate hit rate (~37% measured live in 2026; the rest are deleted, private, or unassigned IDs). The default `max_id` is a dated constant — call `update_max_id()` (one API call) to cover the newest repositories.
-- **TemporalSampler** — repositories *pushed* on randomly chosen days. A repository active on many days has proportionally more chances of being sampled, so the sample is biased toward actively maintained projects. The GitHub Search API also caps results at 1,000 per query, so on high-activity days only the most recently updated 1,000 repositories are reachable.
-- **BigQuerySampler** — repositories generating GH Archive *events* on sampled days. Event-based, so also biased toward active repositories.
-- **GHArchiveSampler** — with the default `CreateEvent` filter, repositories *created* on sampled days; with other event types, an activity-biased event population like the BigQuery sampler. Two caveats: (1) GitHub's Events API change of **2025-10-07** removed repository-creation events from the public feed, so the default population is empty for days after that date — no repository created since then is reachable; (2) GH Archive publishes hourly files, and `hours_per_day` trades bandwidth for population: the default (all 24 hours) samples the true day population at ~2 GB/day, while `hours_per_day=H` downloads only H files but redefines the population to repositories active in the sampled hours (over-representing low-traffic hours, the same bias structure as the per-day cap).
+Download one [GH Archive hour](https://data.gharchive.org/2024-01-15-12.json.gz)
+into the current directory for this example.
+
+```python
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from reporoulette import sample_population, sample_snapshot
+
+start = datetime(2024, 1, 15, 12, tzinfo=UTC)
+result = sample_population(
+    Path("."),
+    population="active",
+    start=start,
+    end=start + timedelta(hours=1),
+    n_samples=100,
+    seed=42,
+)
+print(result["population_size"], result["samples"][:2])
+
+inventory = [{"id": 7, "visibility": "public"}, {"id": 8, "private": True}]
+print(sample_snapshot(inventory, as_of=start, n_samples=1)["samples"])
+# [{'repo_id': 7}]
+```
+
+The event window includes the start and excludes the end. Supply a directory
+of hourly files or an iterable of raw GH Archive event mappings with
+`public`, `type`, `repo.id`, `created_at`, event `id` and `payload`. Missing
+hourly files and unreadable records raise errors. For an iterable, you are
+responsible for checking coverage. An event feed can omit activity even when
+all files exist. In particular, avoid interpreting absent creation events
+as evidence of zero entry. The inventory timestamp records when you observed
+the snapshot. Supplying an old date cannot reconstruct missing or deleted IDs.
+
+The sample is uniform without replacement over the distinct observed keys.
+For N keys and n returned rows each key has inclusion probability n/N
+(undefined for an empty population). A project can appear repeatedly in
+day or push samples. Keeping those repeats preserves the weighting. Current
+stars or languages measured after sampling describe surviving projects today.
+Report unmatched IDs separately. Memory grows with the number of distinct keys,
+so use bounded windows that fit in memory.
+
+To check the example independently, run
+`python scripts/check_population.py 2024-01-15-12.json.gz` from the repository.
+It compares every key against SQLite. For this hour we observed 8,128 creation
+IDs, 75,756 active IDs, 75,756 repository-days and 200,257 pushes.
+
+## Network samplers
+
+The following methods probe live services or select days. Their coverage
+and probabilities differ from drawing from a fully enumerated inventory.
+
+- **IDSampler** probes IDs with replacement in a bounded range. The upper bound may exclude newer IDs and failed lookups can affect coverage.
+- **TemporalSampler** uses GitHub Search's latest indexed push, with a search cap of 1,000 results per query. Earlier activity disappears after a newer push.
+- **BigQuerySampler** uses sampled archive days or a separate commits dataset. Its `population="active"` option uses commits and has different eligibility from the public push definition above.
+- **GHArchiveSampler** selects days and optionally hours, then caps repositories per day. Only a subset of days may be processed. Check file coverage before interpreting the result.
 
 ### 1. 🎯 ID-Based Sampling
 
-Uses GitHub's sequential repository ID system to generate truly random samples by probing random IDs from the valid ID range. The downside of using the method is that the hit rate can be low (as many IDs are invalid, partly because the repo. is private or abandoned, etc.) The sampler checks filters such as `language="Python"`, `owner`, and `min_size_kb` after each lookup. Only matches count toward the requested sample.
+Uses GitHub's sequential repository ID system to generate truly random samples by probing random IDs from the valid ID range. The downside of using the method is that the hit rate can be low (as many IDs are invalid, partly because the repo. is private or deleted, etc.) The sampler checks filters such as `language="Python"`, `owner`, and `min_size_kb` after each lookup. Only matches count toward the requested sample.
 
 The function will continue to sample till either `max_attempts` or till `n_samples`. You can pass the `seed` for reproducibility.
 
@@ -55,7 +115,7 @@ print(f"Samples collected: {len(repos)}")
 
 ### 2. ⏱️ Temporal Sampling
 
-Randomly selects days within a specified date range and retrieves repositories updated during those periods using weighted sampling based on repository activity.
+Searches selected days by latest indexed push. Use the event window above for historical activity.
 
 ```python
 from reporoulette import TemporalSampler

@@ -42,7 +42,9 @@ import re
 import time
 from collections import Counter
 from datetime import UTC, datetime, timedelta
+from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
@@ -129,8 +131,8 @@ def build_population(archive_date: str, hour: int) -> tuple[Path, list[dict]]:
     """
     CACHE_DIR.mkdir(exist_ok=True)
     full_path = CACHE_DIR / f"{archive_date}-{hour}.json.gz"
-    reduced_path = CACHE_DIR / f"{archive_date}-{hour}.reduced.json.gz"
-    population_path = CACHE_DIR / f"{archive_date}-{hour}.population.json"
+    reduced_path = CACHE_DIR / f"{archive_date}-{hour}.by-id.reduced.json.gz"
+    population_path = CACHE_DIR / f"{archive_date}-{hour}.by-id.population.json"
 
     if not full_path.exists():
         url = f"https://data.gharchive.org/{archive_date}-{hour}.json.gz"
@@ -147,7 +149,7 @@ def build_population(archive_date: str, hour: int) -> tuple[Path, list[dict]]:
 
     print("[P1] enumerating population (single full parse) ...")
     population: list[dict] = []
-    seen: set[str] = set()
+    seen: set[int] = set()
     with (
         gzip.open(full_path, "rt", encoding="utf-8", errors="replace") as fh,
         gzip.open(reduced_path, "wt", encoding="utf-8") as out,
@@ -162,19 +164,25 @@ def build_population(archive_date: str, hour: int) -> tuple[Path, list[dict]]:
             name = event.get("repo", {}).get("name")
             if not name or "/" not in name:
                 continue
+            repo_id = event["repo"]["id"]
             reduced = {
                 "type": "CreateEvent",
-                "repo": {"name": name},
+                "repo": {"id": repo_id, "name": name},
                 "payload": {"ref_type": "repository"},
                 "created_at": event.get("created_at"),
             }
             out.write(json.dumps(reduced) + "\n")
-            if name in seen:
+            if repo_id in seen:
                 continue
-            seen.add(name)
+            seen.add(repo_id)
             owner = name.split("/", 1)[0]
             population.append(
-                {"full_name": name, "owner": owner, "created_at": event["created_at"]}
+                {
+                    "id": repo_id,
+                    "full_name": name,
+                    "owner": owner,
+                    "created_at": event["created_at"],
+                }
             )
     population_path.write_text(json.dumps(population))
     print(f"[P1] population: {len(population)} repositories created {archive_date}")
@@ -189,28 +197,12 @@ def seconds_of_day(created_at: str) -> float:
 def run_p1(archive_date: str, hour: int, n_seeds: int, k: int) -> dict:
     reduced_path, population = build_population(archive_date, hour)
     pop_size = len(population)
-    pop_by_name = {p["full_name"]: p for p in population}
-
-    # The sampler fetches 24 hourly files per day; serve the real population
-    # for hour 0 and an empty archive for the rest so each replay parses the
-    # population exactly once.
-    empty_path = CACHE_DIR / "empty.json.gz"
-    if not empty_path.exists():
-        with gzip.open(empty_path, "wb"):
-            pass
-
-    class ArchiveResponse:
-        status_code = 200
-
-        def __init__(self, path):
-            # SIM115 suppressed: the response object owns the handle, mimicking
-            # requests' streaming `raw`; the sampler's gzip reader consumes it.
-            self.raw = Path(path).open("rb")  # noqa: SIM115
+    pop_by_id = {str(p["id"]): p for p in population}
 
     def fake_get(url, *_args, **_kwargs):
-        if url.endswith("-0.json.gz"):
-            return ArchiveResponse(reduced_path)
-        return ArchiveResponse(empty_path)
+        if url != f"https://data.gharchive.org/{archive_date}-{hour}.json.gz":
+            raise ValueError(f"Unexpected archive request {url}")
+        return SimpleNamespace(status_code=200, raw=BytesIO(reduced_path.read_bytes()))
 
     per_seed_samples: list[list[str]] = []
     inclusion: Counter = Counter()
@@ -219,11 +211,14 @@ def run_p1(archive_date: str, hour: int, n_seeds: int, k: int) -> dict:
         for seed in range(n_seeds):
             sampler = GHArchiveSampler(seed=seed, log_level=logging.ERROR)
             repos = sampler.gh_sampler(
-                n_samples=k, days_to_sample=1, repos_per_day=k, years_back=1
+                n_samples=k,
+                date=datetime.fromisoformat(archive_date).date(),
+                hour=hour,
+                repos_per_day=k,
             )
-            names = [r["full_name"] for r in repos]
-            per_seed_samples.append(names)
-            inclusion.update(names)
+            repo_ids = [str(r["id"]) for r in repos]
+            per_seed_samples.append(repo_ids)
+            inclusion.update(repo_ids)
     draws = sum(len(s) for s in per_seed_samples)
     print(
         f"[P1] {n_seeds} replays x {k} draws from N={pop_size} "
@@ -234,10 +229,10 @@ def run_p1(archive_date: str, hour: int, n_seeds: int, k: int) -> dict:
     n_groups = 100
     group_sizes = [0] * n_groups
     for p in population:
-        group_sizes[stable_bucket(p["full_name"], n_groups)] += 1
+        group_sizes[stable_bucket(str(p["id"]), n_groups)] += 1
     group_draws = [0.0] * n_groups
-    for name, count in inclusion.items():
-        group_draws[stable_bucket(name, n_groups)] += count
+    for repo_id, count in inclusion.items():
+        group_draws[stable_bucket(repo_id, n_groups)] += count
     expected = [draws * size / pop_size for size in group_sizes]
     incl_chi2 = chi2_stat(group_draws, expected)
     incl_crit = chi2_critical(n_groups - 1)
@@ -248,10 +243,10 @@ def run_p1(archive_date: str, hour: int, n_seeds: int, k: int) -> dict:
         int(seconds_of_day(p["created_at"]) % 3600 // 60) for p in population
     )
     sample_minutes: Counter = Counter()
-    for names in per_seed_samples:
-        for name in names:
+    for repo_ids in per_seed_samples:
+        for repo_id in repo_ids:
             sample_minutes[
-                int(seconds_of_day(pop_by_name[name]["created_at"]) % 3600 // 60)
+                int(seconds_of_day(pop_by_id[repo_id]["created_at"]) % 3600 // 60)
             ] += 1
     minute_obs = [float(sample_minutes.get(m, 0)) for m in range(60)]
     minute_exp = [draws * pop_minutes.get(m, 0) / pop_size for m in range(60)]
@@ -265,9 +260,9 @@ def run_p1(archive_date: str, hour: int, n_seeds: int, k: int) -> dict:
 
     pop_initials = Counter(initial(p["owner"]) for p in population)
     sample_initials: Counter = Counter()
-    for names in per_seed_samples:
-        for name in names:
-            sample_initials[initial(pop_by_name[name]["owner"])] += 1
+    for repo_ids in per_seed_samples:
+        for repo_id in repo_ids:
+            sample_initials[initial(pop_by_id[repo_id]["owner"])] += 1
     cells = sorted(pop_initials)
     init_obs = [float(sample_initials.get(c, 0)) for c in cells]
     init_exp = [draws * pop_initials[c] / pop_size for c in cells]
@@ -275,8 +270,8 @@ def run_p1(archive_date: str, hour: int, n_seeds: int, k: int) -> dict:
     init_crit = chi2_critical(len(cells) - 1)
 
     seconds = [
-        [seconds_of_day(pop_by_name[n]["created_at"]) for n in names]
-        for names in per_seed_samples
+        [seconds_of_day(pop_by_id[n]["created_at"]) for n in repo_ids]
+        for repo_ids in per_seed_samples
     ]
     return {
         "archive_date": archive_date,

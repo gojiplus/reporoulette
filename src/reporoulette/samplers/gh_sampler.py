@@ -158,9 +158,8 @@ class GHArchiveSampler(BaseSampler):
                 for _ in range(max(days_to_sample, days_needed))
             ]
 
-        # Keyed by full_name to avoid duplicates. Annotated because the return
-        # value and every log line downstream inherit its type.
-        all_repos: dict[str, dict[str, Any]] = {}
+        # Names can be reused by new repositories or changed after a transfer.
+        all_repos: dict[int, dict[str, Any]] = {}
         processed_days = 0
         errors = 0
         self.attempts = 0
@@ -172,7 +171,7 @@ class GHArchiveSampler(BaseSampler):
             day_str = target_date.strftime("%Y-%m-%d")
             self.logger.info("Processing day %s/%s: %s", i + 1, len(days), day_str)
 
-            day_repos: dict[str, dict[str, Any]] = {}
+            day_repos: dict[int, dict[str, Any]] = {}
             day_events_processed = 0
             day_events_skipped = 0
             day_events_error = 0
@@ -225,6 +224,7 @@ class GHArchiveSampler(BaseSampler):
                                 # Extract repo information
                                 repo = event.get("repo", {})
                                 repo_name = repo.get("name")
+                                repo_id = repo["id"]
 
                                 # Skip if no valid repo name
                                 if not repo_name or "/" not in repo_name:
@@ -232,7 +232,7 @@ class GHArchiveSampler(BaseSampler):
                                     continue
 
                                 # Skip if we already have this repo
-                                if repo_name in day_repos:
+                                if repo_id in day_repos:
                                     day_events_skipped += 1
                                     continue
 
@@ -240,6 +240,7 @@ class GHArchiveSampler(BaseSampler):
                                 owner, name = repo_name.split("/", 1)
 
                                 repo_data: dict[str, Any] = {
+                                    "id": repo_id,
                                     "full_name": repo_name,
                                     "name": name,
                                     "owner": owner,
@@ -250,7 +251,7 @@ class GHArchiveSampler(BaseSampler):
                                 }
 
                                 # Store repo in our day collection
-                                day_repos[repo_name] = repo_data
+                                day_repos[repo_id] = repo_data
 
                             except json.JSONDecodeError:
                                 day_events_error += 1
@@ -291,7 +292,7 @@ class GHArchiveSampler(BaseSampler):
 
             # Add sampled repos to overall collection
             for repo_data in sampled_day_repos:
-                all_repos[repo_data["full_name"]] = repo_data
+                all_repos[repo_data["id"]] = repo_data
 
             day_process_time = time.time() - day_process_start
             processed_days += 1
