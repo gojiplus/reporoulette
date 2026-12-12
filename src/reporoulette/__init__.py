@@ -9,6 +9,7 @@ import os
 from inspect import signature
 from typing import Any
 
+from .samplers.archive import BigQueryArchive
 from .samplers.base import BaseSampler
 from .samplers.bigquery_sampler import BigQuerySampler
 from .samplers.gh_sampler import GHArchiveSampler
@@ -84,6 +85,7 @@ def sample(
 
 # Export samplers
 __all__ = [
+    "BigQueryArchive",
     "BigQuerySampler",
     "GHArchiveSampler",
     "IDSampler",

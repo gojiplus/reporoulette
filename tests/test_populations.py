@@ -177,3 +177,165 @@ def test_window_spans_multiple_archive_days(tmp_path):
         sample_population(tmp_path, population="repo_day", **window)["population_size"]
         == 2
     )
+
+
+def test_streaming_sample_matches_sorted_reference():
+    size = 53_000
+    records = (
+        {"id": i, "private": False} for _ in range(2) for i in range(size, 0, -1)
+    )
+    result = sample_snapshot(records, as_of=START, n_samples=41, seed=17)
+    expected = random.Random(17).sample(range(1, size + 1), 41)  # noqa: S311
+    assert result["population_size"] == size
+    assert [r["repo_id"] for r in result["samples"]] == expected
+    assert result["inclusion_probability"] == 41 / size
+
+
+def test_window_does_not_accumulate_python_keys():
+    import tracemalloc
+
+    tracing = tracemalloc.is_tracing()
+    if not tracing:
+        tracemalloc.start()
+    try:
+        tracemalloc.reset_peak()
+        before = tracemalloc.get_traced_memory()[0]
+        rows = ({"id": i, "private": False} for i in range(1, 100001))
+        result = sample_snapshot(rows, as_of=START, n_samples=10, seed=1)
+        peak = tracemalloc.get_traced_memory()[1] - before
+        assert result["population_size"] == 100000
+        assert peak < 4 * 1024 * 1024
+    finally:
+        if not tracing:
+            tracemalloc.stop()
+
+
+def test_zero_draw_still_counts_and_validates():
+    result = draw("active", n=0)
+    assert result["samples"] == []
+    assert result["population_size"] == 2
+    assert result["inclusion_probability"] == 0
+    with pytest.raises(ValueError, match="event ID"):
+        draw("push", n=0, rows=[ROWS[0] | {"id": ""}])
+
+
+def test_stream_failure_is_never_a_smaller_sample():
+    def broken():
+        yield ROWS[0]
+        raise OSError("lost connection")
+
+    with pytest.raises(OSError, match="lost connection"):
+        draw("active", rows=broken())
+
+
+def test_bigquery_budget_and_window_validation():
+    from unittest.mock import Mock
+
+    from reporoulette import BigQueryArchive
+
+    client = Mock()
+    for budget in (None, True, 0, -1):
+        with pytest.raises(ValueError, match="maximum_bytes_billed"):
+            BigQueryArchive(client, maximum_bytes_billed=budget)
+    with pytest.raises(ValueError, match="start"):
+        BigQueryArchive(client, maximum_bytes_billed=100).estimate_bytes(
+            start=END, end=START, population="active"
+        )
+    client.query.assert_not_called()
+
+
+def test_bigquery_request_and_lazy_page_failure():
+    from unittest.mock import Mock
+
+    from reporoulette import BigQueryArchive
+
+    pytest.importorskip("google.cloud.bigquery")
+    client = Mock()
+    source = BigQueryArchive(client, maximum_bytes_billed=1234)
+    client.query.return_value.total_bytes_processed = 9876
+    opts = {"start": START, "end": END, "population": "push"}
+    assert source.estimate_bytes(**opts) == 9876
+    dry = client.query.call_args
+    assert dry.kwargs["job_config"].dry_run
+    assert "20240101" in dry.args[0]
+    assert "20240102" in dry.args[0]
+    assert "maximumBytesBilled" not in dry.kwargs["job_config"].to_api_repr()["query"]
+    assert "20240103" not in dry.args[0]
+    client.query.return_value.result.assert_not_called()
+
+    def pages():
+        yield ROWS[0]
+        raise TimeoutError("second page")
+
+    client.query.return_value.result.return_value = pages()
+    with pytest.raises(TimeoutError, match="second page"):
+        sample_population(source, **opts, n_samples=1)
+    call = client.query.call_args
+    assert call.args == dry.args
+    config = call.kwargs["job_config"]
+    assert not config.dry_run
+    assert config.maximum_bytes_billed == 1234
+    assert [param.value for param in config.query_parameters] == [
+        START,
+        END,
+        "PushEvent",
+    ]
+
+
+@pytest.mark.integration
+def test_bigquery_matches_files_and_rows(tmp_path):
+    """Exercise the production query over literal rows with a one-byte billing cap."""
+    import os
+
+    from google.cloud import bigquery
+
+    from reporoulette import BigQueryArchive
+
+    client = bigquery.Client(project=os.environ.get("GOOGLE_PROJECT_ID"))
+    for hour in range(48):
+        t = START + timedelta(hours=hour)
+        with gzip.open(tmp_path / f"{t:%Y-%m-%d}-{t.hour}.json.gz", "wt") as f:
+            for row in ROWS:
+                if datetime.fromisoformat(row["created_at"]) == t:
+                    f.write(json.dumps(row) + "\n")
+
+    class LiteralClient:
+        def query(self, sql, job_config):
+            fixture = """
+            WITH events AS (
+                SELECT JSON_VALUE(item, '$.id') AS id,
+                    JSON_VALUE(item, '$.type') AS type,
+                    BOOL(item.public) AS public,
+                    TIMESTAMP(STRING(item.created_at)) AS created_at,
+                    STRUCT(INT64(item.repo.id) AS id) AS repo,
+                    TO_JSON_STRING(item.payload) AS payload
+                FROM UNNEST(JSON_QUERY_ARRAY(PARSE_JSON(@fixture))) AS item
+            )
+            """
+            for day in ("20240101", "20240102"):
+                sql = sql.replace(
+                    f"`githubarchive.day.{day}`",
+                    "(SELECT * FROM events WHERE "  # noqa: S608
+                    "FORMAT_TIMESTAMP('%Y%m%d', "
+                    f"created_at)='{day}')",
+                )
+            assert "githubarchive" not in sql
+            job_config.query_parameters = [
+                *job_config.query_parameters,
+                bigquery.ScalarQueryParameter("fixture", "STRING", json.dumps(ROWS)),
+            ]
+            job_config.dry_run = True
+            assert (
+                client.query(fixture + sql, job_config=job_config).total_bytes_processed
+                == 0
+            )
+            job_config.dry_run = False
+            return client.query(fixture + sql, job_config=job_config)
+
+    source = BigQueryArchive(LiteralClient(), maximum_bytes_billed=1)
+    for pop in ("entry", "active", "repo_day", "push"):
+        expected = draw(pop)
+        for backend in (source, tmp_path):
+            result = draw(pop, rows=backend)
+            assert result["population_size"] == expected["population_size"]
+            assert result["samples"] == expected["samples"]

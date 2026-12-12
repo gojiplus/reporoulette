@@ -1,6 +1,16 @@
 BigQuery Sampler
 ================
 
+For an explicit public event population, pass :class:`reporoulette.BigQueryArchive`
+to :func:`reporoulette.sample_population`. Call ``estimate_bytes`` first to
+review the scan before submitting a billable query.
+
+.. autoclass:: reporoulette.BigQueryArchive
+   :members: estimate_bytes
+
+Day and commit sampling
+-----------------------
+
 The BigQuery sampler leverages Google BigQuery's public GitHub dataset to sample repositories with advanced filtering capabilities.
 
 Day sampling counts distinct public repository IDs with usable names.

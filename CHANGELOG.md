@@ -13,6 +13,8 @@ worse than saying so.
 
 ### Added
 
+- Use `BigQueryArchive` as a source for `sample_population` with a required billing ceiling and a dry-run estimate. Local and BigQuery events follow the same eligibility rules.
+- Population and snapshot sampling now index keys in temporary SQLite storage and draw positions without retaining every key in Python.
 - Sample distinct public IDs from a dated inventory or draw repository creations, active repositories, repository-days and pushes from recorded events. Results include the observed denominator and per-unit inclusion probability.
 
 ### Changed

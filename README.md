@@ -75,13 +75,50 @@ For N keys and n returned rows each key has inclusion probability n/N
 (undefined for an empty population). A project can appear repeatedly in
 day or push samples. Keeping those repeats preserves the weighting. Current
 stars or languages measured after sampling describe surviving projects today.
-Report unmatched IDs separately. Memory grows with the number of distinct keys,
-so use bounded windows that fit in memory.
+Report unmatched IDs separately.
+
+SQLite indexes distinct keys in temporary storage and releases the index
+when the call finishes. Python draws positions in key order, so the same
+keys, seed and Python version produce the same sample even if input order
+changes. Memory use depends on the returned sample, database cache and
+input buffering. Allow temporary disk space for all distinct keys. Even a
+one-row sample must read the full window to establish the denominator.
 
 To check the example independently, run
 `python scripts/check_population.py 2024-01-15-12.json.gz` from the repository.
 It compares every key against SQLite. For this hour we observed 8,128 creation
 IDs, 75,756 active IDs, 75,756 repository-days and 200,257 pushes.
+
+**Use BigQuery for the same population**
+
+Install `reporoulette[bigquery]` and authenticate a Google Cloud project.
+The following example only estimates bytes. It reads no result rows.
+
+```python
+from datetime import UTC, datetime
+from google.cloud import bigquery
+from reporoulette import BigQueryArchive, sample_population
+
+source = BigQueryArchive(bigquery.Client(), maximum_bytes_billed=500_000_000)
+window = dict(
+    population="active",
+    start=datetime(2024, 1, 15, 12, tzinfo=UTC),
+    end=datetime(2024, 1, 16, 1, tzinfo=UTC),
+)
+print(source.estimate_bytes(**window))
+```
+
+To run a **billable** query, use
+`sample_population(source, **window, n_samples=100, seed=42)`.
+The byte ceiling applies to the query. The estimate can vary by population.
+For example, entry reads the payload to distinguish repository creation
+from branch and tag creation. A small sample does not reduce the scan.
+
+The adapter requests each overlapping UTC day table and streams matching
+events into the same local index as the file reader. A missing table or
+failed page raises an error. Large windows can hit query or transfer
+limits. Equal seeds give equal draws only if the underlying keys match.
+Different archive versions or ingestion gaps can change those keys.
 
 ## Network samplers
 

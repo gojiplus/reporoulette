@@ -1,15 +1,15 @@
 """Simple random samples from explicitly enumerated populations."""
 
-import gzip
 import json
 import random
-from collections.abc import Iterable, Iterator, Mapping
-from datetime import UTC, datetime, timedelta
+import sqlite3
+from collections.abc import Iterable, Iterator
+from contextlib import closing
+from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal, get_args
+from typing import Any
 
-type Row = Mapping[str, Any]
-Population = Literal["entry", "active", "repo_day", "push"]
+from .archive import BigQueryArchive, EventWindow, Population, Row, utc
 
 _UNITS = {
     "stock": "repository",
@@ -18,12 +18,6 @@ _UNITS = {
     "repo_day": "repository-day",
     "push": "push event",
 }
-
-
-def _utc(value: datetime) -> datetime:
-    if value.utcoffset() is None:
-        raise ValueError("A timezone-aware timestamp is required")
-    return value.astimezone(UTC)
 
 
 def _id(value: Any) -> int:
@@ -38,14 +32,32 @@ def _validate_size(n_samples: int) -> None:
 
 
 def _draw(
-    units: set[tuple[int, str]], population: str, n_samples: int, seed: int | None
+    units: Iterable[tuple[int, str]], population: str, n_samples: int, seed: int | None
 ) -> dict[str, Any]:
-    size = len(units)
-    count = min(n_samples, size)
-    # A fixed seed should survive reordered input and unrelated random draws.
-    selected = random.Random(seed).sample(sorted(units), count)
+    # SQLite's unnamed database spills to disk and is removed on close.
+    # The composite primary key supplies both deduplication and canonical order.
+    with closing(sqlite3.connect("")) as db:
+        db.execute(
+            "CREATE TABLE units (repo INTEGER, suffix TEXT, "
+            "PRIMARY KEY (repo, suffix)) WITHOUT ROWID"
+        )
+        db.executemany("INSERT INTO units VALUES (?, ?) ON CONFLICT DO NOTHING", units)
+        size = db.execute("SELECT COUNT(*) FROM units").fetchone()[0]
+        count = min(n_samples, size)
+        positions = random.Random(seed).sample(range(size), count)
+        wanted = set(positions)
+        selected: dict[int, tuple[int, str]] = {}
+        if wanted:
+            ordered = db.execute("SELECT repo, suffix FROM units ORDER BY repo, suffix")
+            for index, key in enumerate(ordered):
+                if index in wanted:
+                    selected[index] = key
+                    if len(selected) == count:
+                        break
+
     samples: list[dict[str, Any]] = []
-    for repo_id, suffix in selected:
+    for index in positions:
+        repo_id, suffix = selected[index]
         row: dict[str, Any] = {"repo_id": repo_id}
         if suffix:
             row["day" if population == "repo_day" else "event_id"] = suffix
@@ -61,22 +73,12 @@ def _draw(
     }
 
 
-def _archives(directory: Path, start: datetime, end: datetime) -> Iterator[Row]:
-    hour = start.replace(minute=0, second=0, microsecond=0)
-    while hour < end:
-        path = directory / f"{hour:%Y-%m-%d}-{hour.hour}.json.gz"
-        with gzip.open(path, "rb") as stream:
-            for line in stream:
-                yield json.loads(line)
-        hour += timedelta(hours=1)
-
-
-def _eligible(row: Row, population: Population) -> bool:
-    if row["type"] != ("CreateEvent" if population == "entry" else "PushEvent"):
+def _eligible(row: Row, window: EventWindow) -> bool:
+    if row["type"] != window.event_type:
         return False
     if row["public"] is not True:
         return False
-    if population == "entry":
+    if window.population == "entry":
         payload = row["payload"]
         if isinstance(payload, str):
             payload = json.loads(payload)
@@ -94,8 +96,18 @@ def _suffix(row: Row, population: Population, when: datetime) -> str:
     return ""
 
 
+def _event_keys(rows: Iterable[Row], window: EventWindow) -> Iterator[tuple[int, str]]:
+    for row in rows:
+        if not _eligible(row, window):
+            continue
+        stamp = row["created_at"]
+        when = utc(datetime.fromisoformat(stamp) if isinstance(stamp, str) else stamp)
+        if window.start <= when < window.end:
+            yield _id(row["repo"].get("id")), _suffix(row, window.population, when)
+
+
 def sample_population(
-    source: Path | Iterable[Row],
+    source: Path | Iterable[Row] | BigQueryArchive,
     *,
     population: Population,
     start: datetime,
@@ -106,7 +118,7 @@ def sample_population(
     """Draw without replacement from public events in a half-open UTC window.
 
     Args:
-        source: Directory of hourly GH Archive gzip files or raw event rows.
+        source: Hourly archive directory, BigQueryArchive or raw event rows.
         population: entry, active, repo_day or push.
         start: Inclusive timezone-aware beginning.
         end: Exclusive timezone-aware end.
@@ -116,30 +128,22 @@ def sample_population(
     Returns:
         Unit keys, observed size, sampling probability, window and coverage.
     """
-    if population not in get_args(Population):
-        raise ValueError(f"Unknown event population: {population}")
     _validate_size(n_samples)
-    start, end = _utc(start), _utc(end)
-    if start >= end:
-        raise ValueError("start must precede end")
+    window = EventWindow(population, start, end)
     if isinstance(source, Path):
-        rows = _archives(source, start, end)
+        rows = window.files(source)
         coverage = "requested hourly files only"
+    elif isinstance(source, BigQueryArchive):
+        rows = source.rows(window)
+        coverage = "requested GH Archive day tables only"
     else:
         rows = source
         coverage = "supplied event rows only"
-    units: set[tuple[int, str]] = set()
-    for row in rows:
-        if not _eligible(row, population):
-            continue
-        stamp = row["created_at"]
-        when = _utc(datetime.fromisoformat(stamp) if isinstance(stamp, str) else stamp)
-        if start <= when < end:
-            units.add((_id(row["repo"].get("id")), _suffix(row, population, when)))
+    units = _event_keys(rows, window)
     return {
         **_draw(units, population, n_samples, seed),
-        "start": start.isoformat(),
-        "end": end.isoformat(),
+        "start": window.start.isoformat(),
+        "end": window.end.isoformat(),
         "coverage": coverage,
     }
 
@@ -162,9 +166,9 @@ def sample_snapshot(
     Returns:
         Public repository keys, observed size, probability and snapshot time.
     """
-    as_of = _utc(as_of)
+    as_of = utc(as_of)
     _validate_size(n_samples)
-    units = {(_id(row.get("id")), "") for row in repositories if is_public(row)}
+    units = ((_id(row.get("id")), "") for row in repositories if is_public(row))
     return {
         **_draw(units, "stock", n_samples, seed),
         "as_of": as_of.isoformat(),
