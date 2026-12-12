@@ -1,11 +1,11 @@
 """Event-based sampling from GH Archive's hourly event dumps."""
 
+import datetime as dt
 import gzip
 import json
 import logging
 import random
 import time
-from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import requests
@@ -82,11 +82,13 @@ class GHArchiveSampler(BaseSampler):
         years_back: int = 10,
         event_types: list[str] | None = None,
         hours_per_day: int | None = None,
+        date: dt.date | None = None,
+        hour: int | None = None,
         **kwargs: Any,
     ) -> list[dict[str, Any]]:
         """Sample repositories from GH Archive's hourly files.
 
-        The population sampled depends on hours_per_day. With the default
+        Unless hour is set, the population depends on hours_per_day. With the default
         (None), all 24 hourly files of each sampled day are processed, so
         each day's population is exactly the repositories with matching
         events that day. With hours_per_day=H, only H randomly chosen hours
@@ -108,6 +110,10 @@ class GHArchiveSampler(BaseSampler):
                 sampled; days after it have an empty population.
             hours_per_day: Number of random hours (of 24) to download per
                 day; None processes the full day
+            date: Restrict sampling to one UTC day, overriding days_to_sample
+                and years_back. Aware datetimes are converted to UTC first.
+            hour: Fixed UTC hour (0 through 23) on each selected day.
+                Cannot be combined with hours_per_day.
             **kwargs: Additional filters to apply
 
         Returns:
@@ -134,28 +140,24 @@ class GHArchiveSampler(BaseSampler):
 
         start_time = time.time()
 
-        # Calculate parameters to ensure we get enough samples
-        days_needed = max(1, (n_samples + repos_per_day - 1) // repos_per_day)
-        days_to_sample = max(days_to_sample, days_needed)
-        self.logger.debug(
-            "Adjusted days_to_sample to %s to ensure enough data", days_to_sample
-        )
+        if hour is not None:
+            if type(hour) is not int or hour not in range(24):
+                raise ValueError("hour must be an integer from 0 to 23")
+            if hours_per_day is not None:
+                raise ValueError("Specify either hour or hours_per_day")
 
-        # Generate random days
-        random_days: list[datetime] = []
-        now = datetime.now(UTC)
+        if date is not None:
+            if isinstance(date, dt.datetime) and date.tzinfo is not None:
+                date = date.astimezone(dt.UTC)
+            days: list[dt.date] = [date]
+        else:
+            days_needed = max(1, (n_samples + repos_per_day - 1) // repos_per_day)
+            today = dt.datetime.now(dt.UTC).date()
+            days = [
+                today - dt.timedelta(days=random.randint(1, years_back * 365))
+                for _ in range(max(days_to_sample, days_needed))
+            ]
 
-        for _ in range(days_to_sample):
-            # Random days back (within years_back)
-            days_back = random.randint(1, years_back * 365)
-
-            target_date = now - timedelta(days=days_back)
-            # Set to beginning of day
-            target_date = target_date.replace(hour=0, minute=0, second=0, microsecond=0)
-
-            random_days.append(target_date)
-
-        # Process each random day
         # Keyed by full_name to avoid duplicates. Annotated because the return
         # value and every log line downstream inherit its type.
         all_repos: dict[str, dict[str, Any]] = {}
@@ -164,11 +166,11 @@ class GHArchiveSampler(BaseSampler):
         self.attempts = 0
         self.success_count = 0
 
-        for i, target_date in enumerate(random_days):
+        for i, target_date in enumerate(days):
             self.attempts += 1
             # Format the date string for logging
             day_str = target_date.strftime("%Y-%m-%d")
-            self.logger.info("Processing day %s/%s: %s", i + 1, days_to_sample, day_str)
+            self.logger.info("Processing day %s/%s: %s", i + 1, len(days), day_str)
 
             day_repos: dict[str, dict[str, Any]] = {}
             day_events_processed = 0
@@ -178,14 +180,13 @@ class GHArchiveSampler(BaseSampler):
 
             # GH Archive publishes hourly files ({date}-{hour}.json.gz);
             # there is no consolidated daily file.
-            archive_date = target_date.strftime("%Y-%m-%d")
-            hours = list(range(24))
+            hours = [hour] if hour is not None else list(range(24))
             if hours_per_day is not None:
                 hours = sorted(random.sample(hours, min(hours_per_day, 24)))
             hours_processed = 0
-            for hour in hours:
+            for archive_hour in hours:
                 archive_url = (
-                    f"https://data.gharchive.org/{archive_date}-{hour}.json.gz"
+                    f"https://data.gharchive.org/{day_str}-{archive_hour}.json.gz"
                 )
                 try:
                     response = requests.get(archive_url, stream=True, timeout=30)

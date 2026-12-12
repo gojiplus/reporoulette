@@ -3,7 +3,10 @@ import io
 import json
 import re
 import unittest
+from datetime import date, datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from reporoulette.samplers.gh_sampler import GHArchiveSampler
 
@@ -37,6 +40,50 @@ class TestGHArchiveSampler(unittest.TestCase):
     def setUp(self):
         self.sampler = GHArchiveSampler(seed=42)
         self.sampler.logger = MagicMock()
+
+    @patch("reporoulette.samplers.gh_sampler.requests.get")
+    def test_exact_window_never_falls_back_to_other_hours(self, get):
+        get.return_value.status_code = 404
+        self.sampler.sample(date=datetime(2024, 1, 15), hour=12)  # noqa: DTZ001
+        get.assert_called_once_with(
+            "https://data.gharchive.org/2024-01-15-12.json.gz", stream=True, timeout=30
+        )
+
+    @patch("reporoulette.samplers.gh_sampler.requests.get")
+    def test_fixed_day(self, get):
+        get.side_effect = lambda *a, **kw: archive_response([])
+        self.sampler.sample(date=date(2024, 1, 15))
+        self.assertEqual(
+            [call.args[0] for call in get.call_args_list],
+            [f"https://data.gharchive.org/2024-01-15-{h}.json.gz" for h in range(24)],
+        )
+
+    @patch("reporoulette.samplers.gh_sampler.requests.get")
+    def test_midnight_utc(self, get):
+        get.return_value = archive_response([make_event("alice/demo")])
+        local = datetime(2024, 1, 16, 1, tzinfo=timezone(timedelta(hours=2)))
+        rows = self.sampler.sample(date=local, hour=0)
+        self.assertEqual(rows[0]["full_name"], "alice/demo")
+        get.assert_called_once_with(
+            "https://data.gharchive.org/2024-01-15-0.json.gz", stream=True, timeout=30
+        )
+
+    @patch("reporoulette.samplers.gh_sampler.requests.get")
+    def test_fixed_hour_on_random_days(self, get):
+        get.return_value.status_code = 404
+        self.sampler.sample(1, days_to_sample=2, hour=23)
+        self.assertEqual(get.call_count, 2)
+        for call in get.call_args_list:
+            self.assertTrue(call.args[0].endswith("-23.json.gz"))
+
+    @patch("reporoulette.samplers.gh_sampler.requests.get")
+    def test_invalid_window(self, get):
+        for hour in (-1, 24, 1.5, True):
+            with self.subTest(hour=hour), pytest.raises(ValueError, match="hour"):
+                self.sampler.sample(hour=hour)
+        with pytest.raises(ValueError, match="hour"):
+            self.sampler.sample(hour=0, hours_per_day=3)
+        get.assert_not_called()
 
     @patch("reporoulette.samplers.gh_sampler.requests.get")
     def test_gh_sampler_basic(self, mock_get):

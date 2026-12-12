@@ -25,6 +25,15 @@ Disadvantages
 Usage Example
 -------------
 
+GH Archive publishes one file per UTC hour. The example requests only
+``2024-01-15-12.json.gz``. If fewer than ten repositories qualify, the
+sampler returns fewer results. It never expands the requested window.
+
+With only ``date``, the sampler reads all 24 hours of that day by default.
+With only ``hour``, it reads that UTC hour on each randomly selected day.
+Use ``hours_per_day`` for random hours instead of a fixed ``hour``.
+The per-day cap (``repos_per_day``, default 20) still applies.
+
 .. code-block:: python
 
    from reporoulette import GHArchiveSampler
@@ -40,4 +49,4 @@ Usage Example
 
    # Using convenience function
    from reporoulette import sample
-   results = sample(method='archive', n_samples=10)
+   results = sample(method="archive", n_samples=10, date=datetime(2024, 1, 15), hour=12)
