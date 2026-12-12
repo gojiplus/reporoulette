@@ -267,3 +267,14 @@ def test_corrupt_hour_rejects_partial_rows():
         pytest.raises(OSError, match="2024-01-15-0"),
     ):
         GHArchiveSampler().sample(1, date=date(2024, 1, 15), hour=0)
+
+
+def test_event_time_cannot_be_used_as_repository_creation_date():
+    with (
+        patch("requests.get", return_value=archive_response([])) as get,
+        pytest.raises(ValueError, match="created_after"),
+    ):
+        GHArchiveSampler().sample(
+            1, date=date(2024, 1, 15), hour=0, created_after="2020-01-01"
+        )
+    get.assert_not_called()

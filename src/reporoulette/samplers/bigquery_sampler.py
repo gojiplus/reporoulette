@@ -226,6 +226,7 @@ class BigQuerySampler(BaseSampler):
         """Sample repositories using a day-based approach with GitHub Archive tables."""
         self.results = []
         self.attempts = self.success_count = 0
+        self._validate_filters(kwargs)
         self.logger.info(
             "Sampling %s repositories across %s days", n_samples, days_to_sample
         )
@@ -335,6 +336,7 @@ class BigQuerySampler(BaseSampler):
         """
         self.results = []
         self.attempts = self.success_count = 0
+        self._validate_filters(kwargs)
         self.logger.info(
             "Sampling %s active repositories based on commit history", n_samples
         )

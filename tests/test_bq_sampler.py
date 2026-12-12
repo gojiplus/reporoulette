@@ -169,11 +169,11 @@ class TestBigQuerySamplerSampleByDay(unittest.TestCase):
         self.assertEqual(sampler.attempts, 2)
         self.assertEqual(sampler.success_count, 2)
 
-    def test_filter_kwargs_do_not_wipe_results(self):
-        # Regression: filter_repos used to match kwargs against nonexistent
-        # fields ('min_stars') and return [] for any filtered BigQuery sample.
-        _, results = self.run_sample(min_stars=10)
-        self.assertEqual(len(results), 5)
+    def test_metadata_filter_rejected_before_query(self):
+        sampler = make_offline_sampler()
+        with pytest.raises(ValueError, match="min_stars"):
+            sampler.sample_by_day(min_stars=10)
+        sampler.client.query.assert_not_called()
 
     def test_owner_filter_applies(self):
         _, results = self.run_sample(owner="owner3")

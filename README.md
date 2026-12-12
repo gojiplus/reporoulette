@@ -85,6 +85,11 @@ IDs, 75,756 active IDs, 75,756 repository-days and 200,257 pushes.
 
 ## Network samplers
 
+Unknown filters raise an error before a sampling request. GH Archive and
+BigQuery day sampling support only `owner` and `max_repos` as post-sampling
+filters. For historical eligibility use the event window above. Filtering
+a capped sample can leave fewer matches than requested.
+
 The following methods probe live services or select days. Their coverage
 and probabilities differ from drawing from a fully enumerated inventory.
 

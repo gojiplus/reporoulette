@@ -22,6 +22,17 @@ DEFAULT_MAX_RETRIES = 3
 DEFAULT_TIMEOUT = 10
 
 
+THRESHOLDS = {
+    "min_stars": "stargazers_count",
+    "min_forks": "forks_count",
+    "min_size_kb": "size",
+}
+COMMON_FILTERS = frozenset({"owner", "max_repos"})
+METADATA_FILTERS = COMMON_FILTERS.union(
+    THRESHOLDS, {"language", "languages", "created_after", "created_before"}
+)
+
+
 class BaseSampler(ABC):
     """Base class for all repository samplers."""
 
@@ -113,6 +124,19 @@ class BaseSampler(ABC):
             value = value.replace(tzinfo=UTC)
         return value
 
+    _supported_filters = COMMON_FILTERS
+
+    def _validate_filters(self, filters: dict[str, Any]) -> None:
+        """Reject unknown or unavailable criteria before contacting a service."""
+        unsupported = filters.keys() - self._supported_filters
+        if unsupported:
+            names = ", ".join(sorted(unsupported))
+            raise ValueError(f"{type(self).__name__} cannot filter by {names}")
+        if "max_repos" in filters and (
+            type(filters["max_repos"]) is not int or filters["max_repos"] < 0
+        ):
+            raise ValueError("max_repos must be a nonnegative integer")
+
     def _filter_repos(
         self, repos: list[dict[str, Any]], **filters: Any
     ) -> list[dict[str, Any]]:
@@ -122,10 +146,8 @@ class BaseSampler(ABC):
         min_size_kb (>= thresholds), languages / language (case-insensitive
         membership), owner (exact login), created_after / created_before
         (ISO strings or datetimes), and max_repos (seeded random subsample).
-        If no repository in the input carries the field a filter needs
-        (e.g. BigQuery and GH Archive results have no star or language
-        data), that filter is skipped with a warning rather than dropping
-        every repository. Unknown filter names are ignored with a warning.
+        All methods support owner and max_repos. Only GitHub metadata
+        results support the remaining criteria here.
 
         Args:
             repos: List of repository data to filter
@@ -137,39 +159,28 @@ class BaseSampler(ABC):
         if not filters:
             return repos
 
+        self._validate_filters(filters)
         filtered: list[dict[str, Any]] = list(repos)
-
-        threshold_fields = {
-            "min_stars": "stargazers_count",
-            "min_forks": "forks_count",
-            "min_size_kb": "size",
-        }
-        for key, field in threshold_fields.items():
-            if key not in filters or not filtered:
+        for key, field in THRESHOLDS.items():
+            if key not in filters:
                 continue
-            if not any(field in r for r in filtered):
-                self.logger.warning(
-                    "Filter '%s' skipped: no repository has a '%s' field", key, field
-                )
-                continue
+            if any(field not in r for r in filtered):
+                raise ValueError(f"Missing {field} for {key}")
             threshold = filters[key]
             filtered = [r for r in filtered if r.get(field, 0) >= threshold]
 
         wanted_languages: list[Any] = list(filters.get("languages") or [])
         if filters.get("language"):
             wanted_languages.append(filters["language"])
-        if wanted_languages and filtered:
-            if not any("language" in r for r in filtered):
-                self.logger.warning(
-                    "Filter 'languages' skipped: no repository has a 'language' field"
-                )
-            else:
-                wanted = {str(lang).lower() for lang in wanted_languages}
-                filtered = [
-                    r
-                    for r in filtered
-                    if r.get("language") and str(r["language"]).lower() in wanted
-                ]
+        if wanted_languages:
+            if any("language" not in r for r in filtered):
+                raise ValueError("Missing language for language filter")
+            wanted = {str(lang).lower() for lang in wanted_languages}
+            filtered = [
+                r
+                for r in filtered
+                if r.get("language") and str(r["language"]).lower() in wanted
+            ]
 
         if "owner" in filters:
             filtered = [r for r in filtered if self._owner_login(r) == filters["owner"]]
@@ -193,21 +204,6 @@ class BaseSampler(ABC):
         if "max_repos" in filters and len(filtered) > filters["max_repos"]:
             self._rng.shuffle(filtered)
             filtered = filtered[: filters["max_repos"]]
-
-        known = {
-            "min_stars",
-            "min_forks",
-            "min_size_kb",
-            "languages",
-            "language",
-            "owner",
-            "created_after",
-            "created_before",
-            "max_repos",
-        }
-        for key in filters:
-            if key not in known:
-                self.logger.warning("Unknown filter '%s' ignored", key)
 
         return filtered
 

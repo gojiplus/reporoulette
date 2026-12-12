@@ -211,3 +211,14 @@ def test_configured_http_policy_reaches_transport(sampler_type):
 def test_temporal_rejects_dates_in_filter_bag():
     with pytest.raises(TypeError, match="TemporalSampler"):
         TemporalSampler().sample(1, start_date="2024-01-01")
+
+
+@pytest.mark.parametrize("sampler_type", [IDSampler, TemporalSampler])
+def test_misspelled_filter_fails_before_network(sampler_type):
+    sampler = sampler_type()
+    with (
+        patch.object(sampler, "_check_rate_limit", return_value=0) as get,
+        pytest.raises(ValueError, match="min_starz"),
+    ):
+        sampler.sample(1, min_starz=10)
+    get.assert_not_called()

@@ -8,7 +8,7 @@ from typing import Any
 import requests
 
 from ..logging_config import get_logger
-from .base import DEFAULT_RATE_LIMIT_SAFETY, HTTP_OK, BaseSampler
+from .base import DEFAULT_RATE_LIMIT_SAFETY, HTTP_OK, METADATA_FILTERS, BaseSampler
 from .populations import is_public
 
 
@@ -25,6 +25,8 @@ class IDSampler(BaseSampler):
     # (newest observed ID: ~1.31B). IDs grow by roughly 200-300M per year;
     # call update_max_id() for the current ceiling.
     DEFAULT_MAX_ID = 1_300_000_000
+
+    _supported_filters = METADATA_FILTERS
 
     def __init__(
         self,
@@ -130,6 +132,7 @@ class IDSampler(BaseSampler):
         self.results = []
         if min_wait is None:
             min_wait = self.min_request_interval
+        self._validate_filters(kwargs)
         self.logger.info(
             "Starting sampling: target=%s, max_attempts=%s", n_samples, max_attempts
         )

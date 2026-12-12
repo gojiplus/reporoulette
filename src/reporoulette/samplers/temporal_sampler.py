@@ -7,7 +7,7 @@ from typing import Any
 from urllib.parse import urlencode
 
 from ..logging_config import get_logger
-from .base import HTTP_OK, BaseSampler
+from .base import HTTP_OK, METADATA_FILTERS, BaseSampler
 
 
 class TemporalSampler(BaseSampler):
@@ -16,6 +16,8 @@ class TemporalSampler(BaseSampler):
     Counts influence day selection. The search cap and pagination limit
     coverage. Earlier pushes are absent once a later push is indexed.
     """
+
+    _supported_filters = METADATA_FILTERS
 
     def __init__(
         self,
@@ -228,6 +230,7 @@ class TemporalSampler(BaseSampler):
             raise TypeError(
                 "Set start_date and end_date on the TemporalSampler constructor"
             )
+        self._validate_filters(kwargs)
         if type(per_page) is not int or per_page not in range(1, 101):
             raise ValueError("per_page must be between 1 and 100")
         if min_wait is None:

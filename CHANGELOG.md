@@ -17,6 +17,7 @@ worse than saying so.
 
 ### Changed
 
+- Unsupported and misspelled network filters now raise before sampling.
 - Network samplers use independent random generators. Explicit HTTP timing settings now apply to both GitHub samplers.
 - Unreadable GH Archive hours and failed BigQuery jobs raise exceptions. Archive and BigQuery day records use `event_at` for event time.
 - BigQuery day samples count and deduplicate public repository IDs. Commit filters preserve timestamps and reject invalid dates. Unknown BigQuery populations raise an error.

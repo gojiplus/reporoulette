@@ -166,6 +166,7 @@ class GHArchiveSampler(BaseSampler):
             type(hours_per_day) is not int or hours_per_day not in range(1, 25)
         ):
             raise ValueError("hours_per_day must be an integer from 1 to 24")
+        self._validate_filters(kwargs)
         self.logger.info(
             "Sampling via archives: n_samples=%s, days_to_sample=%s, "
             "repos_per_day=%s, years_back=%s, event_types=%s, hours_per_day=%s",
