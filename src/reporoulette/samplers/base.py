@@ -263,6 +263,8 @@ class BaseSampler(ABC):
         min_wait: float | None = None,
         timeout: int | None = None,
         max_retries: int | None = None,
+        *,
+        reserve: int = 0,
     ) -> requests.Response | None:
         """Make a rate-limited request to GitHub API.
 
@@ -271,6 +273,7 @@ class BaseSampler(ABC):
             min_wait: Minimum wait time between requests (uses default if None)
             timeout: Request timeout in seconds (uses default if None)
             max_retries: Maximum retries for rate limit exceeded (uses default if None)
+            reserve: Extra requests to keep available for a later sampling step.
 
         Returns:
             Response object or None if failed
@@ -285,7 +288,9 @@ class BaseSampler(ABC):
 
         headers = self._get_headers()
 
-        return self._attempt_request(url, headers, timeout, min_wait, max_retries)
+        return self._attempt_request(
+            url, headers, timeout, min_wait, max_retries, reserve
+        )
 
     def _attempt_request(
         self,
@@ -294,12 +299,13 @@ class BaseSampler(ABC):
         timeout: int,
         min_wait: float,
         max_retries: int,
+        reserve: int,
     ) -> requests.Response | None:
         """Helper method to reduce complexity of _make_github_request."""
         for attempt in range(max_retries + 1):
             # Check the bucket this sampler's requests actually draw from
             remaining = self._check_rate_limit(self.rate_limit_resource)
-            if remaining is not None and remaining <= self.rate_limit_safety:
+            if remaining is not None and remaining <= self.rate_limit_safety + reserve:
                 self.logger.warning(
                     "Approaching GitHub API rate limit (%s remaining). "
                     "Request aborted for safety.",

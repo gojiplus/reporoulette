@@ -261,8 +261,8 @@ class TemporalSampler(BaseSampler):
         self.success_count: int = 0
         start_time = time.time()
 
-        # Reserve a search for collection before sorting the random days.
-        # Truncating after sorting would favor days early in the window.
+        # Keep days in random order so a retry that consumes the budget
+        # cannot systematically exclude later dates.
         if days_to_sample > 0:
             remaining = self._check_rate_limit("search")
             if remaining is not None:
@@ -273,8 +273,8 @@ class TemporalSampler(BaseSampler):
                     )
                     days_to_sample = budget
 
-        initial_days = sorted(self._random_date() for _ in range(days_to_sample))
-        for i, day in enumerate(initial_days):
+        for i in range(days_to_sample):
+            day = self._random_date()
             start_time_str, end_time_str = self._format_date_for_query(day)
             day_str = day.strftime("%Y-%m-%d")
 
@@ -289,7 +289,7 @@ class TemporalSampler(BaseSampler):
 
             try:
                 self.attempts += 1
-                response = self._make_github_request(url, min_wait=min_wait)
+                response = self._make_github_request(url, min_wait=min_wait, reserve=1)
 
                 if response is None:
                     self.logger.warning(

@@ -231,11 +231,13 @@ def test_search_normalizes_offsets_before_selecting_utc_days():
     assert sampler.end_date.isoformat() == "2024-05-31T23:59:59.999999+00:00"
 
 
-def test_search_reserves_a_request_to_collect_rows():
+@pytest.mark.parametrize("timeout_at", [None, 1, 4])
+def test_search_reserves_a_request_to_collect_rows(timeout_at):
     sampler = TemporalSampler(seed=42)
     reply = response({"total_count": 1, "items": [repo("match")]})
+    responses = [TimeoutError() if i == timeout_at else reply for i in range(1, 6)]
     with (
-        patch("requests.get", return_value=reply) as get,
+        patch("requests.get", side_effect=responses) as get,
         patch.object(
             sampler, "_check_rate_limit", side_effect=lambda _: 10 - get.call_count
         ),
