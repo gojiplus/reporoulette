@@ -35,7 +35,7 @@ The four samplers draw from different populations, and only one is (approximatel
 
 ### 1. 🎯 ID-Based Sampling
 
-Uses GitHub's sequential repository ID system to generate truly random samples by probing random IDs from the valid ID range. The downside of using the method is that the hit rate can be low (as many IDs are invalid, partly because the repo. is private or abandoned, etc.) And any filtering on repo. characteristics must wait till you have the names.
+Uses GitHub's sequential repository ID system to generate truly random samples by probing random IDs from the valid ID range. The downside of using the method is that the hit rate can be low (as many IDs are invalid, partly because the repo. is private or abandoned, etc.) The sampler checks filters such as `language="Python"`, `owner`, and `min_size_kb` after each lookup. Only matches count toward the requested sample.
 
 The function will continue to sample till either `max_attempts` or till `n_samples`. You can pass the `seed` for reproducibility.
 

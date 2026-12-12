@@ -5,6 +5,7 @@ import random
 import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import urlencode
 
 from ..logging_config import get_logger
 from .base import HTTP_OK, BaseSampler
@@ -165,22 +166,20 @@ class TemporalSampler(BaseSampler):
         # Construct query for repositories updated in this time period
         query_parts = [f"pushed:{start_time_str}..{end_time_str}"]
 
-        # Add language filter if specified. Multiple language: qualifiers are
-        # ANDed by the search API (matching nothing), so with more than one
-        # language the qualifier is omitted and filtering happens client-side
-        # in _filter_repos.
+        # Multiple language qualifiers are ANDed, so filter a list locally.
+        languages: list[str] = kwargs.get("languages") or []
+        if not language and len(languages) == 1:
+            language = languages[0]
         if language:
+            if " " in language:
+                language = f'"{language}"'
             query_parts.append(f"language:{language}")
-        elif kwargs.get("languages"):
-            languages = kwargs["languages"]
-            if len(languages) == 1:
-                query_parts.append(f"language:{languages[0]}")
-            else:
-                self.logger.warning(
-                    "Multiple languages %s: querying without a language qualifier "
-                    "and filtering client-side",
-                    languages,
-                )
+        elif languages:
+            self.logger.warning(
+                "Multiple languages %s: querying without a language qualifier "
+                "and filtering client-side",
+                languages,
+            )
 
         # Add star filter if specified
         if min_stars > 0:
@@ -192,6 +191,19 @@ class TemporalSampler(BaseSampler):
 
         # Join query parts
         return " ".join(query_parts)
+
+    def _search_url(self, query: str, per_page: int, page: int) -> str:
+        """Encode the complete query so C++ and C# survive URL parsing."""
+        params = urlencode(
+            {
+                "q": query,
+                "sort": "updated",
+                "order": "desc",
+                "per_page": per_page,
+                "page": page,
+            }
+        )
+        return f"{self.api_base_url}/search/repositories?{params}"
 
     def sample(
         self,
@@ -244,6 +256,10 @@ class TemporalSampler(BaseSampler):
                 "No GitHub API token provided. Rate limits will be restricted."
             )
 
+        if language and kwargs.get("languages"):
+            kwargs["languages"] = [language, *kwargs["languages"]]
+            language = None
+
         # Initialize variables
         all_repos: list[dict[str, Any]] = []
         # Maps a day to its repo count and formatted label. Annotated because
@@ -289,11 +305,7 @@ class TemporalSampler(BaseSampler):
                 start_time_str, end_time_str, min_stars, min_size_kb, language, **kwargs
             )
 
-            # Construct the URL for first page
-            url = (
-                f"{self.api_base_url}/search/repositories"
-                f"?q={query}&sort=updated&order=desc&per_page={per_page}&page=1"
-            )
+            url = self._search_url(query, per_page, 1)
 
             self.logger.info("Sampling day %s/%s: %s", i + 1, days_to_sample, day_str)
 
@@ -429,11 +441,7 @@ class TemporalSampler(BaseSampler):
             max_page = min(10, (count // per_page) + 1)
             page = random.randint(1, max_page)
 
-            # Construct the URL
-            url = (
-                f"{self.api_base_url}/search/repositories?q={query}&sort=updated&"
-                f"order=desc&per_page={per_page}&page={page}"
-            )
+            url = self._search_url(query, per_page, page)
 
             try:
                 query_start_time = time.time()

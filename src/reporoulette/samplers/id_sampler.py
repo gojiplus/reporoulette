@@ -108,24 +108,7 @@ class IDSampler(BaseSampler):
         Returns:
             True if the repository passes all filters
         """
-        if (
-            "min_stars" in kwargs
-            and repo_data.get("stargazers_count", 0) < kwargs["min_stars"]
-        ):
-            return False
-
-        if (
-            "min_forks" in kwargs
-            and repo_data.get("forks_count", 0) < kwargs["min_forks"]
-        ):
-            return False
-
-        if kwargs.get("languages"):
-            repo_lang = repo_data.get("language")
-            if repo_lang is None or repo_lang not in kwargs["languages"]:
-                return False
-
-        return True
+        return bool(self._filter_repos([repo_data], **kwargs))
 
     def sample(
         self,
@@ -140,7 +123,9 @@ class IDSampler(BaseSampler):
             n_samples: Number of valid repositories to collect
             min_wait: Minimum wait time between API requests
             max_attempts: Maximum number of IDs to try
-            **kwargs: Additional filters to apply (filtering happens during collection)
+            **kwargs: Filter by owner, language or languages, min_stars, min_forks,
+                min_size_kb, created_after or created_before during collection.
+                max_repos subsamples the accepted repositories after collection.
 
         Returns:
             List of repository data
@@ -156,6 +141,11 @@ class IDSampler(BaseSampler):
                 "No GitHub API token provided. Rate limits will be restricted."
             )
 
+        # Invalid cutoffs are caller errors, not failed HTTP attempts.
+        for cutoff in ("created_after", "created_before"):
+            if cutoff in kwargs:
+                kwargs[cutoff] = self._parse_iso(kwargs[cutoff])
+        max_repos = kwargs.pop("max_repos", None)
         filtered_repos: list[dict[str, Any]] = []
         self.attempts: int = 0
         self.success_count: int = 0
@@ -247,6 +237,7 @@ class IDSampler(BaseSampler):
                         "pushed_at": repo_json.get("pushed_at"),
                         "stargazers_count": repo_json.get("stargazers_count", 0),
                         "forks_count": repo_json.get("forks_count", 0),
+                        "size": repo_json.get("size", 0),
                         "language": repo_json.get("language"),
                         "visibility": repo_json.get("visibility", "unknown"),
                     }
@@ -276,6 +267,9 @@ class IDSampler(BaseSampler):
             except Exception as e:
                 self.logger.error("Error sampling repository ID %s: %s", repo_id, e)
                 time.sleep(min_wait * 5)
+
+        if max_repos is not None:
+            filtered_repos = self._filter_repos(filtered_repos, max_repos=max_repos)
 
         # Calculate final stats
         elapsed = time.time() - start_time

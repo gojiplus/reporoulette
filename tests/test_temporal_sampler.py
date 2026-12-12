@@ -1,7 +1,7 @@
-import re
 import unittest
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
+from urllib.parse import parse_qs, urlsplit
 
 from reporoulette.samplers.temporal_sampler import TemporalSampler
 
@@ -208,8 +208,7 @@ class TestTemporalSampler(unittest.TestCase):
         # Deterministic mock keyed off the requested page: same seed must
         # produce the same day/page draws and therefore identical samples.
         def fake_get(url, *args, **kwargs):
-            match = re.search(r"page=(\d+)", url)
-            page = int(match.group(1)) if match else 1
+            page = int(parse_qs(urlsplit(url).query)["page"][0])
             items = [make_repo(f"repo-p{page}-{i}") for i in range(3)]
             return search_response(500, items)
 

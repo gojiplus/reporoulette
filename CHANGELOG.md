@@ -11,6 +11,11 @@ worse than saying so.
 
 ## [Unreleased]
 
+### Fixed
+
+- ID sampling applies the shared owner, language, size and creation filters during collection and caps the final sample with `max_repos`.
+- Temporal searches preserve language names such as C++, C# and Jupyter Notebook in both the initial count and subsequent page requests.
+
 ## [0.6.0] - 2026-07-24
 
 ## [0.5.0] - 2026-04-20

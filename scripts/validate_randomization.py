@@ -44,6 +44,7 @@ from collections import Counter
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 import requests
 
@@ -447,7 +448,8 @@ def run_p4(token: str, id_hits: list[dict]) -> dict:
     def recording_request(url, **kwargs):
         response = original_request(url, **kwargs)
         if response is not None and response.status_code == 200:
-            match = re.search(r"pushed:([0-9T:Z-]+)\.\.", url)
+            query = parse_qs(urlsplit(url).query).get("q", [""])[0]
+            match = re.search(r"pushed:([0-9T:Z-]+)\.\.", query)
             if match:
                 with contextlib.suppress(Exception):
                     counts[match.group(1)[:10]] = response.json()["total_count"]

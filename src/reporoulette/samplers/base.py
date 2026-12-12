@@ -133,7 +133,7 @@ class BaseSampler(ABC):
         if not filters:
             return repos
 
-        filtered = list(repos)
+        filtered: list[dict[str, Any]] = list(repos)
 
         threshold_fields = {
             "min_stars": "stargazers_count",
@@ -141,7 +141,7 @@ class BaseSampler(ABC):
             "min_size_kb": "size",
         }
         for key, field in threshold_fields.items():
-            if key not in filters:
+            if key not in filters or not filtered:
                 continue
             if not any(field in r for r in filtered):
                 self.logger.warning(
@@ -154,7 +154,7 @@ class BaseSampler(ABC):
         wanted_languages: list[Any] = list(filters.get("languages") or [])
         if filters.get("language"):
             wanted_languages.append(filters["language"])
-        if wanted_languages:
+        if wanted_languages and filtered:
             if not any("language" in r for r in filtered):
                 self.logger.warning(
                     "Filter 'languages' skipped: no repository has a 'language' field"

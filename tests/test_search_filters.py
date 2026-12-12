@@ -1,0 +1,139 @@
+"""Exercise the public samplers at the HTTP boundary."""
+
+from unittest.mock import Mock, patch
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+from requests import Request
+
+from reporoulette import IDSampler, TemporalSampler
+
+
+def repo(name, **changes):
+    return {
+        "id": 1,
+        "name": name,
+        "full_name": f"alice/{name}",
+        "owner": {"login": "alice"},
+        "html_url": f"https://github.com/alice/{name}",
+        "created_at": "2024-06-01T00:00:00Z",
+        "updated_at": "2024-06-01T00:00:00Z",
+        "language": "Python",
+        "size": 50,
+        "stargazers_count": 10,
+        "forks_count": 2,
+        **changes,
+    }
+
+
+def response(payload):
+    result = Mock(status_code=200)
+    result.json.return_value = payload
+    return result
+
+
+@pytest.mark.parametrize(
+    ("filters", "rejected"),
+    [
+        ({"owner": "alice"}, {"owner": {"login": "bob"}, "full_name": "bob/first"}),
+        ({"language": "python"}, {"language": "Go"}),
+        ({"languages": ["PYTHON", "C++"]}, {"language": None}),
+        ({"min_size_kb": 50}, {"size": 49}),
+        ({"min_stars": 10}, {"stargazers_count": 9}),
+        ({"min_forks": 2}, {"forks_count": 1}),
+        ({"created_after": "2024-06-01"}, {"created_at": "2024-05-31T23:59:59Z"}),
+        ({"created_before": "2024-06-01"}, {"created_at": "2024-06-01T00:00:01Z"}),
+    ],
+)
+def test_id_rejects_before_counting_toward_target(filters, rejected):
+    sampler = IDSampler(seed=1)
+    replies = [response(repo("first", **rejected)), response(repo("second"))]
+    with (
+        patch.object(sampler, "_check_rate_limit", return_value=5000),
+        patch.object(sampler, "_make_github_request", side_effect=replies),
+    ):
+        rows = sampler.sample(1, max_attempts=2, **filters)
+    assert [r["name"] for r in rows] == ["second"]
+    if "min_size_kb" in filters:
+        assert rows[0]["size"] == 50
+    assert sampler.attempts == sampler.success_count == 2
+
+
+def test_id_cap_applies_to_whole_sample():
+    sampler = IDSampler(seed=1)
+    replies = [response(repo(name)) for name in ["a", "b", "c"]]
+    with (
+        patch.object(sampler, "_check_rate_limit", return_value=5000),
+        patch.object(sampler, "_make_github_request", side_effect=replies),
+    ):
+        rows = sampler.sample(3, max_attempts=3, max_repos=2)
+    assert len(rows) == 2
+    assert sampler.results == rows
+
+
+@pytest.mark.parametrize(
+    ("filters", "qualifier"),
+    [
+        ({"language": "C++"}, "C++"),
+        ({"language": "C#"}, "C#"),
+        ({"languages": ["C#"]}, "C#"),
+        ({"language": "Jupyter Notebook"}, '"Jupyter Notebook"'),
+        ({"language": "Python"}, "Python"),
+    ],
+)
+def test_both_temporal_requests_preserve_qualifiers(filters, qualifier):
+    sampler = TemporalSampler(start_date="2024-06-01", end_date="2024-06-01")
+    item = repo("match", language=qualifier.strip('"'))
+    reply = response({"total_count": 120, "items": [item]})
+    with (
+        patch.object(sampler, "_check_rate_limit", return_value=30),
+        patch.object(sampler, "_make_github_request", return_value=reply) as get,
+        patch.object(sampler, "_random_date", return_value=sampler.start_date),
+        patch("random.randint", return_value=2),
+    ):
+        rows = sampler.sample(
+            1, days_to_sample=1, per_page=60, min_stars=10, min_size_kb=50, **filters
+        )
+    assert len(rows) == 1
+    assert get.call_count == 2
+    for page, call in enumerate(get.call_args_list, start=1):
+        url = Request("GET", call.args[0]).prepare().url
+        params = parse_qs(urlsplit(url).query)
+        assert params == {
+            "q": [
+                "pushed:2024-06-01T00:00:00Z..2024-06-02T00:00:00Z "
+                f"language:{qualifier} stars:>=10 size:>=50"
+            ],
+            "sort": ["updated"],
+            "order": ["desc"],
+            "per_page": ["60"],
+            "page": [str(page)],
+        }
+
+
+def test_temporal_language_and_languages_are_alternatives():
+    sampler = TemporalSampler(seed=7)
+    items = [repo(lang, language=lang) for lang in ("C#", "Go", "Java")]
+    with (
+        patch.object(sampler, "_check_rate_limit", return_value=30),
+        patch.object(
+            sampler,
+            "_make_github_request",
+            return_value=response({"total_count": 3, "items": items}),
+        ) as get,
+    ):
+        rows = sampler.sample(2, days_to_sample=1, language="C#", languages=["go"])
+    assert [row["language"] for row in rows] == ["C#", "Go"]
+    for call in get.call_args_list:
+        assert "language:" not in parse_qs(urlsplit(call.args[0]).query)["q"][0]
+
+
+def test_id_invalid_date_fails_before_any_request():
+    sampler = IDSampler()
+    with (
+        patch.object(sampler, "_check_rate_limit", return_value=5000),
+        patch.object(sampler, "_make_github_request") as get,
+        pytest.raises(ValueError, match="isoformat"),
+    ):
+        sampler.sample(1, created_after="not-a-date", max_attempts=1, min_wait=0)
+    get.assert_not_called()

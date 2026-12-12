@@ -19,8 +19,21 @@ Disadvantages
 -------------
 
 - Low hit rate due to many invalid IDs (private/deleted repos)
-- Any filtering must be done after sampling
+- Each ID needs a GitHub lookup before its repository can be filtered
 - Limited by GitHub API rate limits
+
+Filters
+-------
+
+Only matching repositories count toward ``n_samples``. The sampler stops at
+``max_attempts`` even if too few repositories match. The success rate measures
+successful HTTP lookups, including repositories rejected by the filters.
+
+Use ``owner`` for an exact login, ``language`` or ``languages`` for a
+case-insensitive match, and ``min_stars``, ``min_forks`` or ``min_size_kb``
+for inclusive thresholds. The creation bounds ``created_after`` and
+``created_before`` include their endpoints. A date without a time means
+midnight UTC. The optional ``max_repos`` cap applies after collection.
 
 Usage Example
 -------------
@@ -31,7 +44,7 @@ Usage Example
 
    # Direct usage
    sampler = IDSampler(token="your_github_token")
-   repos = sampler.sample(n_samples=10)
+   repos = sampler.sample(n_samples=10, language="python", min_size_kb=50)
 
    # Using convenience function
    from reporoulette import sample
