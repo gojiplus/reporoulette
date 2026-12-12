@@ -1,7 +1,6 @@
 """Sampling by the latest push indexed by GitHub Search."""
 
 import logging
-import random
 import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -41,19 +40,11 @@ class TemporalSampler(BaseSampler):
             years_back: How many years back to sample from (if start_date not specified)
             log_level: Logging level (default: INFO)
         """
-        super().__init__(token)
+        super().__init__(token, rate_limit_safety=rate_limit_safety, seed=seed)
 
         # Configure logger
         self.logger: logging.Logger = get_logger(f"{self.__class__.__name__}")
         self.logger.setLevel(log_level)
-
-        # Set random seed if provided
-        if seed is not None:
-            random.seed(seed)
-            self._seed = seed
-            self.logger.info("Random seed set to: %s", seed)
-        else:
-            self._seed = None
 
         # GitHub search qualifiers are UTC; naive inputs are assumed UTC so
         # user-supplied dates and the aware default stay comparable.
@@ -84,7 +75,6 @@ class TemporalSampler(BaseSampler):
             hour=23, minute=59, second=59, microsecond=999999
         )
 
-        self.rate_limit_safety = rate_limit_safety
         # Requests go through the Search API, whose bucket allows only
         # 30 requests/minute (vs 5,000/hour for core)
         self.rate_limit_resource = "search"
@@ -111,7 +101,7 @@ class TemporalSampler(BaseSampler):
             Random datetime object with time set to beginning of day
         """
         time_delta = self.end_date - self.start_date
-        random_days = random.randint(0, time_delta.days)
+        random_days = self._rng.randint(0, time_delta.days)
         random_date = self.start_date + timedelta(days=random_days)
 
         # Set to beginning of day
@@ -206,7 +196,7 @@ class TemporalSampler(BaseSampler):
         n_samples: int = 100,  # Number of repositories to collect
         days_to_sample: int = 10,  # Changed from hours_to_sample
         per_page: int = 100,
-        min_wait: float = 1.0,
+        min_wait: float | None = None,
         min_stars: int = 0,
         min_size_kb: int = 0,
         language: str | None = None,
@@ -233,6 +223,15 @@ class TemporalSampler(BaseSampler):
         Returns:
             List of repository data
         """
+        self.results = []
+        if {"start_date", "end_date"} & kwargs.keys():
+            raise TypeError(
+                "Set start_date and end_date on the TemporalSampler constructor"
+            )
+        if type(per_page) is not int or per_page not in range(1, 101):
+            raise ValueError("per_page must be between 1 and 100")
+        if min_wait is None:
+            min_wait = self.min_request_interval
         self.logger.info(
             "Starting weighted temporal sampling: days_to_sample=%s, "
             "n_samples=%s, per_page=%s, min_stars=%s, min_size_kb=%s, "
@@ -307,7 +306,7 @@ class TemporalSampler(BaseSampler):
 
             try:
                 self.attempts += 1
-                response = self._make_github_request(url, min_wait=min_wait, timeout=10)
+                response = self._make_github_request(url, min_wait=min_wait)
 
                 if response is None:
                     self.logger.warning(
@@ -398,7 +397,7 @@ class TemporalSampler(BaseSampler):
                     break
 
             # Select a day using weighted random choice
-            day = random.choices(days, weights=probs, k=1)[0]
+            day = self._rng.choices(days, weights=probs, k=1)[0]
             day_info = period_data[day]
             day_str = day_info["day_str"]
             count = day_info["count"]
@@ -434,15 +433,15 @@ class TemporalSampler(BaseSampler):
                 **kwargs,
             )
 
-            # For days with many repos, select a random page within the first N pages
-            max_page = min(10, (count // per_page) + 1)
-            page = random.randint(1, max_page)
+            # Search exposes at most 1,000 matches regardless of page size.
+            max_page = (min(count, 1000) + per_page - 1) // per_page
+            page = self._rng.randint(1, max_page)
 
             url = self._search_url(query, per_page, page)
 
             try:
                 query_start_time = time.time()
-                response = self._make_github_request(url, min_wait=min_wait, timeout=10)
+                response = self._make_github_request(url, min_wait=min_wait)
                 query_elapsed = time.time() - query_start_time
 
                 if response is None:

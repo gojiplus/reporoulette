@@ -160,8 +160,6 @@ class ValidationTestSuite(unittest.TestCase):
             return response
 
         def run_once():
-            # Samplers seed the global random module, so construct each
-            # sampler immediately before sampling.
             sampler = IDSampler(seed=42, log_level=logging.WARNING)
             sampler._check_rate_limit = MagicMock(return_value=1000)
             return sampler.sample(n_samples=5, max_attempts=100, min_wait=0)

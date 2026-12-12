@@ -131,8 +131,8 @@ def build_population(archive_date: str, hour: int) -> tuple[Path, list[dict]]:
     """
     CACHE_DIR.mkdir(exist_ok=True)
     full_path = CACHE_DIR / f"{archive_date}-{hour}.json.gz"
-    reduced_path = CACHE_DIR / f"{archive_date}-{hour}.by-id.reduced.json.gz"
-    population_path = CACHE_DIR / f"{archive_date}-{hour}.by-id.population.json"
+    reduced_path = CACHE_DIR / f"{archive_date}-{hour}.public-by-id.reduced.json.gz"
+    population_path = CACHE_DIR / f"{archive_date}-{hour}.public-by-id.population.json"
 
     if not full_path.exists():
         url = f"https://data.gharchive.org/{archive_date}-{hour}.json.gz"
@@ -159,13 +159,14 @@ def build_population(archive_date: str, hour: int) -> tuple[Path, list[dict]]:
                 event = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if not is_repo_creation(event):
+            if not event["public"] or not is_repo_creation(event):
                 continue
             name = event.get("repo", {}).get("name")
             if not name or "/" not in name:
                 continue
             repo_id = event["repo"]["id"]
             reduced = {
+                "public": event["public"],
                 "type": "CreateEvent",
                 "repo": {"id": repo_id, "name": name},
                 "payload": {"ref_type": "repository"},
@@ -202,7 +203,8 @@ def run_p1(archive_date: str, hour: int, n_seeds: int, k: int) -> dict:
     def fake_get(url, *_args, **_kwargs):
         if url != f"https://data.gharchive.org/{archive_date}-{hour}.json.gz":
             raise ValueError(f"Unexpected archive request {url}")
-        return SimpleNamespace(status_code=200, raw=BytesIO(reduced_path.read_bytes()))
+        stream = BytesIO(reduced_path.read_bytes())
+        return SimpleNamespace(status_code=200, raw=stream, close=stream.close)
 
     per_seed_samples: list[list[str]] = []
     inclusion: Counter = Counter()
@@ -589,7 +591,8 @@ def run_p7() -> dict:
 
     day_data = {"sample_day": "20240101", "repo_count": 1000, "samples_to_take": 5}
     day_queries = [
-        sampler._build_day_query(day_data, i, years_back=5) for i in range(2)
+        sampler._build_day_query({**day_data, "sample_day": day}, i)
+        for i, day in enumerate(("20240101", "20240102"))
     ]
     queries = {
         "count (5 days, pruned wildcard)": sampler._build_count_query(5, 5),

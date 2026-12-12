@@ -7,7 +7,6 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from .base import BaseSampler
-from .bq_utils import execute_query, format_timestamp_query
 
 # Runtime imports with fallback
 bigquery = None
@@ -22,6 +21,9 @@ except ImportError:
     pass
 
 BIGQUERY_AVAILABLE = _bigquery_available
+
+
+_ELIGIBLE = "repo.id > 0 AND repo.name LIKE '%/%' AND public IS TRUE"
 
 
 class BigQuerySampler(BaseSampler):
@@ -41,7 +43,7 @@ class BigQuerySampler(BaseSampler):
         log_level: int = logging.INFO,
     ):
         """Initialize the BigQuery sampler with credentials and configuration."""
-        super().__init__(token=None)  # GitHub token not used for BigQuery
+        super().__init__(seed=seed)
 
         # Configure logger
         self.logger: logging.Logger = logging.getLogger(f"{self.__class__.__name__}")
@@ -54,14 +56,8 @@ class BigQuerySampler(BaseSampler):
             handler.setFormatter(formatter)
             self.logger.addHandler(handler)
 
-        # Set random seed if provided
-        if seed is not None:
-            random.seed(seed)
-            self._seed = seed
-            self.logger.info("Random seed set to: %s", seed)
-        else:
-            self._seed = random.randint(1, 1000000)
-            self.logger.info("Generated random seed: %s", self._seed)
+        if seed is None:
+            self._seed = self._rng.randint(1, 1000000)
 
         if not BIGQUERY_AVAILABLE:
             error_msg = (
@@ -98,9 +94,8 @@ class BigQuerySampler(BaseSampler):
                 if service_account is None:
                     raise ImportError("google.oauth2.service_account is not available")
                 # google-auth ships no type stubs for this constructor
-                credentials = service_account.Credentials.from_service_account_file(  # pyright: ignore[reportUnknownMemberType]
-                    self.credentials_path
-                )
+                factory: Any = service_account.Credentials
+                credentials = factory.from_service_account_file(self.credentials_path)
                 if bigquery is None:
                     raise ImportError("google.cloud.bigquery is not available")
                 self.client = bigquery.Client(
@@ -121,9 +116,8 @@ class BigQuerySampler(BaseSampler):
     def _execute_query(self, query: str) -> list[dict[str, Any]]:
         """Execute a BigQuery query and track success metrics."""
         self.attempts += 1
-        results = execute_query(self.client, query, self.logger)
-        if results:
-            self.success_count += 1
+        results = [dict(row) for row in self.client.query(query).result()]
+        self.success_count += 1
         return results
 
     def _random_day_suffixes(self, days_to_sample: int, years_back: int) -> list[str]:
@@ -167,12 +161,12 @@ class BigQuerySampler(BaseSampler):
         return f"""
         SELECT
           CONCAT('2', _TABLE_SUFFIX) AS sample_day,
-          COUNT(DISTINCT repo.name) AS repo_count
+          COUNT(DISTINCT repo.id) AS repo_count
         FROM `githubarchive.day.2*`
-        WHERE _TABLE_SUFFIX IN ({suffix_list})
+        WHERE _TABLE_SUFFIX IN ({suffix_list}) AND {_ELIGIBLE}
         GROUP BY sample_day
-        HAVING COUNT(DISTINCT repo.name) > 0
-        ORDER BY repo_count DESC
+        HAVING COUNT(DISTINCT repo.id) > 0
+        ORDER BY repo_count DESC, sample_day
         """  # noqa: S608
 
     def _build_day_query(self, day_data: dict[str, Any], i: int) -> str:
@@ -185,20 +179,23 @@ class BigQuerySampler(BaseSampler):
         # internally generated, never user strings.
         return f"""
         SELECT
+            repo.id AS id,
             repo.name AS full_name,
             SPLIT(repo.name, '/')[SAFE_OFFSET(1)] AS name,
             SPLIT(repo.name, '/')[SAFE_OFFSET(0)] AS owner,
             CONCAT('https://github.com/', repo.name) AS html_url,
-            MIN(created_at) AS created_at,
+            created_at AS event_at,
             '{day}' AS sampled_from,
-            ANY_VALUE(type) AS event_type,
+            type AS event_type,
             {repo_count} AS day_repo_count,
             {samples_to_take} AS samples_allocated
         FROM `githubarchive.day.{day}`
-        WHERE repo.name IS NOT NULL
-          AND repo.name LIKE '%/%'
-        GROUP BY repo.name
-        ORDER BY FARM_FINGERPRINT(CONCAT(repo.name, '-{self._seed}-{i}'))
+        WHERE {_ELIGIBLE}
+        QUALIFY ROW_NUMBER() OVER (
+            PARTITION BY repo.id ORDER BY created_at, repo.name, type
+        ) = 1
+        ORDER BY FARM_FINGERPRINT(CONCAT(CAST(repo.id AS STRING), '-{self._seed}-{i}')),
+                 repo.id
         LIMIT {samples_to_take}
         """  # noqa: S608
 
@@ -207,21 +204,14 @@ class BigQuerySampler(BaseSampler):
         # UNION ALL operands that carry ORDER BY/LIMIT must be parenthesized
         combined_query = "\nUNION ALL\n".join(f"({q})" for q in day_queries)
         return f"""
-        SELECT
-            full_name,
-            ANY_VALUE(name) AS name,
-            ANY_VALUE(owner) AS owner,
-            ANY_VALUE(html_url) AS html_url,
-            MIN(created_at) AS created_at,
-            ANY_VALUE(sampled_from) AS sampled_from,
-            ANY_VALUE(event_type) AS event_type,
-            ANY_VALUE(day_repo_count) AS day_repo_count,
-            ANY_VALUE(samples_allocated) AS samples_allocated
+        SELECT *
         FROM (
             {combined_query}
         )
-        GROUP BY full_name
-        ORDER BY FARM_FINGERPRINT(CONCAT(full_name, '-{self._seed}'))
+        QUALIFY ROW_NUMBER() OVER (
+            PARTITION BY id ORDER BY event_at, sampled_from, full_name, event_type
+        ) = 1
+        ORDER BY FARM_FINGERPRINT(CONCAT(CAST(id AS STRING), '-{self._seed}')), id
         LIMIT {n_samples}
         """  # noqa: S608
 
@@ -234,6 +224,8 @@ class BigQuerySampler(BaseSampler):
         **kwargs: Any,
     ) -> list[dict[str, Any]]:
         """Sample repositories using a day-based approach with GitHub Archive tables."""
+        self.results = []
+        self.attempts = self.success_count = 0
         self.logger.info(
             "Sampling %s repositories across %s days", n_samples, days_to_sample
         )
@@ -315,6 +307,11 @@ class BigQuerySampler(BaseSampler):
 
         return self.results
 
+    def _timestamp_literal(self, value: str | datetime) -> str:
+        """Preserve the instant when formatting the commit time bounds."""
+        timestamp = self._parse_iso(value).astimezone(UTC)
+        return f"'{timestamp.isoformat(sep=' ')}'"
+
     def sample_active(
         self,
         n_samples: int = 100,
@@ -336,6 +333,8 @@ class BigQuerySampler(BaseSampler):
         Returns:
             List of repository dictionaries
         """
+        self.results = []
+        self.attempts = self.success_count = 0
         self.logger.info(
             "Sampling %s active repositories based on commit history", n_samples
         )
@@ -343,7 +342,7 @@ class BigQuerySampler(BaseSampler):
             self.logger.info("Filter criteria: %s", kwargs)
 
         if created_after:
-            created_after_str = format_timestamp_query(created_after)
+            created_after_str = self._timestamp_literal(created_after)
         else:
             one_year_ago = (datetime.now(UTC) - timedelta(days=365)).strftime(
                 "%Y-%m-%d"
@@ -351,7 +350,7 @@ class BigQuerySampler(BaseSampler):
             created_after_str = f"'{one_year_ago}'"
 
         if created_before:
-            created_before_str = format_timestamp_query(created_before)
+            created_before_str = self._timestamp_literal(created_before)
         else:
             created_before_str = "CURRENT_TIMESTAMP()"
 
@@ -468,6 +467,8 @@ class BigQuerySampler(BaseSampler):
         Returns:
             List of repository dictionaries
         """
+        self.results = []
+        self.attempts = self.success_count = 0
         self.logger.info(
             "Starting repository sampling: n_samples=%s, population=%s",
             n_samples,
@@ -475,9 +476,8 @@ class BigQuerySampler(BaseSampler):
         )
         start_time = time.time()
 
-        self.attempts = 0
-        self.success_count = 0
-
+        if population not in {"active", "all"}:
+            raise ValueError(f"Unknown BigQuery population: {population}")
         if population == "active":
             self.logger.info("Targeting active repositories with recent commits")
             results = self.sample_active(n_samples=n_samples, **kwargs)

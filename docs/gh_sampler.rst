@@ -32,6 +32,9 @@ sampler returns fewer results. It never expands the requested window.
 With only ``date``, the sampler reads all 24 hours of that day by default.
 With only ``hour``, it reads that UTC hour on each randomly selected day.
 Use ``hours_per_day`` for random hours instead of a fixed ``hour``.
+A missing, corrupt or unreadable selected archive raises ``OSError`` with
+the failing URL. A readable hour without matches contributes no rows.
+``event_at`` records the event time, which can be years after repository creation.
 The per-day cap (``repos_per_day``, default 20) still applies.
 
 .. code-block:: python

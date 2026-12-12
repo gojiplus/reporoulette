@@ -83,6 +83,7 @@ class TestIDSampler(unittest.TestCase):
                 "owner": {"login": f"owner{i}"},
                 "html_url": f"https://github.com/owner{i}/repo{i}",
                 "created_at": f"2023-0{(i % 9) + 1}-01T12:00:00Z",
+                "updated_at": "2024-01-01T00:00:00Z",
                 "stargazers_count": i * 10,
                 "language": ["Python", "JavaScript", "Java"][i % 3],
                 "visibility": "public",
@@ -102,11 +103,11 @@ class TestIDSampler(unittest.TestCase):
         self.sampler._check_rate_limit = MagicMock(return_value=1000)
 
         # Sample repositories
-        results = self.sampler.sample(n_samples=5, max_attempts=5)
+        results = self.sampler.sample(n_samples=5, max_attempts=5, min_wait=0)
 
         # Basic validation of results
         self.assertIsInstance(results, list)
-        self.assertLessEqual(len(results), 5)
+        self.assertEqual(len(results), 5)
 
         # Check that each result has required fields
         for repo in results:

@@ -29,6 +29,7 @@ class BaseSampler(ABC):
         self,
         token: str | None = None,
         rate_limit_safety: int = DEFAULT_RATE_LIMIT_SAFETY,
+        seed: int | None = None,
     ) -> None:
         """Store the token and rate-limit margin shared by every sampler.
 
@@ -36,7 +37,10 @@ class BaseSampler(ABC):
             token: GitHub API token; unauthenticated when omitted.
             rate_limit_safety: Stop sampling when this many API calls remain
                 in the current rate-limit window.
+            seed: Seed for this instance only.
         """
+        self._seed = seed
+        self._rng = random.Random(seed)
         self.token: str | None = token
         self.rate_limit_safety: int = rate_limit_safety
         # Which rate-limit bucket this sampler's requests draw from;
@@ -187,10 +191,7 @@ class BaseSampler(ABC):
             ]
 
         if "max_repos" in filters and len(filtered) > filters["max_repos"]:
-            seed = getattr(self, "_seed", None)
-            if seed is not None:
-                random.seed(seed)
-            random.shuffle(filtered)
+            self._rng.shuffle(filtered)
             filtered = filtered[: filters["max_repos"]]
 
         known = {

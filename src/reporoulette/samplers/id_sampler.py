@@ -1,7 +1,6 @@
 """Random sampling by probing GitHub's sequential repository ID space."""
 
 import logging
-import random
 import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -9,7 +8,7 @@ from typing import Any
 import requests
 
 from ..logging_config import get_logger
-from .base import HTTP_OK, BaseSampler
+from .base import DEFAULT_RATE_LIMIT_SAFETY, HTTP_OK, BaseSampler
 from .populations import is_public
 
 
@@ -32,7 +31,7 @@ class IDSampler(BaseSampler):
         token: str | None = None,
         min_id: int = 1,
         max_id: int = DEFAULT_MAX_ID,
-        rate_limit_safety: int = 100,
+        rate_limit_safety: int | None = None,
         seed: int | None = None,
         log_level: int = logging.INFO,
     ):
@@ -45,21 +44,18 @@ class IDSampler(BaseSampler):
                 dated constant (see DEFAULT_MAX_ID); repositories with
                 higher IDs are unreachable, so call update_max_id() or pass
                 the current ceiling explicitly for full coverage.
-            rate_limit_safety: Stop when this many API requests remain
+            rate_limit_safety: Remaining quota to reserve (5 anonymous,
+                100 authenticated).
             seed: Random seed for reproducibility
             log_level: Logging level (default: logging.INFO)
         """
-        super().__init__(token)
+        if rate_limit_safety is None:
+            rate_limit_safety = DEFAULT_RATE_LIMIT_SAFETY if token else 5
+        super().__init__(token, rate_limit_safety=rate_limit_safety, seed=seed)
 
         # Configure logger
         self.logger: logging.Logger = get_logger(f"{self.__class__.__name__}")
         self.logger.setLevel(log_level)
-
-        # Set random seed if provided
-        self._seed = seed
-        if seed is not None:
-            random.seed(seed)
-            self.logger.info("Random seed set to: %s", seed)
 
         self.min_id: int = min_id
         self.max_id: int = max_id
@@ -114,7 +110,7 @@ class IDSampler(BaseSampler):
     def sample(
         self,
         n_samples: int = 10,
-        min_wait: float = 0.1,
+        min_wait: float | None = None,
         max_attempts: int = 1000,
         **kwargs: Any,
     ) -> list[dict[str, Any]]:
@@ -131,6 +127,9 @@ class IDSampler(BaseSampler):
         Returns:
             List of repository data
         """
+        self.results = []
+        if min_wait is None:
+            min_wait = self.min_request_interval
         self.logger.info(
             "Starting sampling: target=%s, max_attempts=%s", n_samples, max_attempts
         )
@@ -196,13 +195,13 @@ class IDSampler(BaseSampler):
                     break
 
             # Generate random repository ID
-            repo_id = random.randint(self.min_id, self.max_id)
+            repo_id = self._rng.randint(self.min_id, self.max_id)
             self.logger.debug("Trying repository ID: %s", repo_id)
 
             # Try to fetch the repository by ID
             url = f"{self.api_base_url}/repositories/{repo_id}"
             try:
-                response = self._make_github_request(url, min_wait=min_wait, timeout=10)
+                response = self._make_github_request(url, min_wait=min_wait)
                 self.attempts += 1
 
                 # Check if request succeeded

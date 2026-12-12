@@ -90,7 +90,7 @@ def test_both_temporal_requests_preserve_qualifiers(filters, qualifier):
         patch.object(sampler, "_check_rate_limit", return_value=30),
         patch.object(sampler, "_make_github_request", return_value=reply) as get,
         patch.object(sampler, "_random_date", return_value=sampler.start_date),
-        patch("random.randint", return_value=2),
+        patch.object(sampler._rng, "randint", return_value=2),
     ):
         rows = sampler.sample(
             1, days_to_sample=1, per_page=60, min_stars=10, min_size_kb=50, **filters
@@ -169,3 +169,45 @@ def test_id_requires_public_visibility(visibility):
     ):
         rows = sampler.sample(1, max_attempts=2)
     assert [r["name"] for r in rows] == ["visible"]
+
+
+@pytest.mark.parametrize(
+    ("total", "size", "last"),
+    [(1, 100, 1), (100, 100, 1), (101, 100, 2), (1000, 10, 100), (2000, 60, 17)],
+)
+def test_temporal_pages(total, size, last):
+    sampler = TemporalSampler(start_date="2024-01-01", end_date="2024-01-01")
+    reply = response({"total_count": total, "items": [repo("one")]})
+    with (
+        patch.object(sampler, "_check_rate_limit", return_value=30),
+        patch.object(sampler, "_make_github_request", return_value=reply) as get,
+        patch.object(sampler, "_random_date", return_value=sampler.start_date),
+        patch.object(sampler._rng, "randint", return_value=last) as pick,
+    ):
+        sampler.sample(1, days_to_sample=1, per_page=size, max_attempts=1)
+    pick.assert_called_once_with(1, last)
+    assert parse_qs(urlsplit(get.call_args.args[0]).query)["page"] == [str(last)]
+
+
+@pytest.mark.parametrize("sampler_type", [IDSampler, TemporalSampler])
+def test_configured_http_policy_reaches_transport(sampler_type):
+    sampler = sampler_type()
+    sampler.configure_rate_limiting(min_request_interval=2, default_timeout=45)
+    opts = {"days_to_sample": 1} if sampler_type is TemporalSampler else {}
+    reply = response({"total_count": 0} if opts else repo("one"))
+    with (
+        patch.object(sampler, "_check_rate_limit", return_value=60),
+        patch.object(
+            sampler,
+            "_attempt_request",
+            return_value=reply,
+        ) as get,
+    ):
+        sampler.sample(1, max_attempts=1, **opts)
+    assert get.call_count == 1
+    assert get.call_args.args[2:4] == (45, 2)
+
+
+def test_temporal_rejects_dates_in_filter_bag():
+    with pytest.raises(TypeError, match="TemporalSampler"):
+        TemporalSampler().sample(1, start_date="2024-01-01")

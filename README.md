@@ -88,10 +88,10 @@ IDs, 75,756 active IDs, 75,756 repository-days and 200,257 pushes.
 The following methods probe live services or select days. Their coverage
 and probabilities differ from drawing from a fully enumerated inventory.
 
-- **IDSampler** probes IDs with replacement in a bounded range. The upper bound may exclude newer IDs and failed lookups can affect coverage.
+- **IDSampler** probes IDs with replacement in a bounded range. Anonymous probes reserve five requests by default. The upper bound may exclude newer IDs and failed lookups can affect coverage.
 - **TemporalSampler** uses GitHub Search's latest indexed push, with a search cap of 1,000 results per query. Earlier activity disappears after a newer push.
-- **BigQuerySampler** uses sampled archive days or a separate commits dataset. Its `population="active"` option uses commits and has different eligibility from the public push definition above.
-- **GHArchiveSampler** selects days and optionally hours, then caps repositories per day. Only a subset of days may be processed. Check file coverage before interpreting the result.
+- **BigQuerySampler** uses sampled archive days or a separate commits dataset. Day queries deduplicate by ID and report the selected event time as `event_at`. Failed queries raise an exception. Its `population="active"` option uses commits and has different eligibility from the public push definition above.
+- **GHArchiveSampler** selects days and optionally hours, then caps repositories per day. It stops at the target and raises an error if a requested hour fails.
 
 ### 1. 🎯 ID-Based Sampling
 

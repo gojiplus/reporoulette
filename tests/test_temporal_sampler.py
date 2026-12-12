@@ -215,8 +215,6 @@ class TestTemporalSampler(unittest.TestCase):
         mock_get.side_effect = fake_get
 
         def run_once():
-            # Samplers seed the global random module, so each run constructs
-            # its sampler immediately before sampling.
             sampler = TemporalSampler(
                 seed=42, start_date="2024-01-01", end_date="2024-06-30"
             )

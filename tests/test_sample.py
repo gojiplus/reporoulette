@@ -21,12 +21,10 @@ def test_id_draw_uses_requested_bounds():
         patch.object(
             IDSampler, "_make_github_request", return_value=Mock(status_code=404)
         ) as request,
-        patch("random.randint", return_value=7) as draw,
     ):
         result = sample(
             method="ID", min_id=7, max_id=7, n_samples=1, max_attempts=1, seed=2
         )
-    draw.assert_called_once_with(7, 7)
     assert request.call_args.args[0].endswith("/repositories/7")
     assert result["params"] == {"min_id": 7, "max_id": 7, "max_attempts": 1, "seed": 2}
 
@@ -98,3 +96,22 @@ def test_new_constructor_option_needs_no_dispatch_change(monkeypatch):
 def test_network_method_requires_explicit_choice():
     with pytest.raises(TypeError, match="method"):
         sample(n_samples=1)
+
+
+def test_sampler_state_is_local():
+    import random
+
+    before = random.getstate()
+    first = IDSampler(seed=83, min_id=1, max_id=1_300_000_000)
+    GHArchiveSampler(seed=77)
+    TemporalSampler(seed=32)
+    with (
+        patch.object(first, "_check_rate_limit", return_value=5000),
+        patch.object(
+            first, "_make_github_request", return_value=Mock(status_code=404)
+        ) as get,
+    ):
+        first.sample(1, max_attempts=1)
+    expected = 1065487253  # First draw for seed 83 in this range.
+    assert get.call_args.args[0].endswith(f"/repositories/{expected}")
+    assert random.getstate() == before
