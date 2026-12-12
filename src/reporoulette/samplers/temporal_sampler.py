@@ -51,7 +51,7 @@ class TemporalSampler(BaseSampler):
         # GitHub search qualifiers are UTC; naive inputs are assumed UTC so
         # user-supplied dates and the aware default stay comparable.
         def as_utc(value: datetime) -> datetime:
-            return value if value.tzinfo else value.replace(tzinfo=UTC)
+            return value.astimezone(UTC) if value.tzinfo else value.replace(tzinfo=UTC)
 
         # Default to current time for end_date if not specified
         if end_date is None:
@@ -118,16 +118,9 @@ class TemporalSampler(BaseSampler):
         Returns:
             Tuple of (start, end) strings for the day period
         """
-        # Set to beginning of day
-        dt_day = dt.replace(hour=0, minute=0, second=0, microsecond=0)
-        # Set to end of day
-        dt_next_day = dt_day + timedelta(days=1)
-
-        # Format for GitHub API with Z suffix for UTC
-        start_str = dt_day.strftime("%Y-%m-%dT%H:%M:%S") + "Z"
-        end_str = dt_next_day.strftime("%Y-%m-%dT%H:%M:%S") + "Z"
-
-        return start_str, end_str
+        # GitHub includes both endpoints of the search range.
+        day = dt.strftime("%Y-%m-%d")
+        return f"{day}T00:00:00Z", f"{day}T23:59:59Z"
 
     def _build_search_query(
         self,
@@ -268,33 +261,20 @@ class TemporalSampler(BaseSampler):
         self.success_count: int = 0
         start_time = time.time()
 
-        # Generate random days for initial sampling
-        initial_days: list[datetime] = []
-        for _ in range(days_to_sample):
-            random_dt = self._random_date()
-            initial_days.append(random_dt)
-
-        # Sort chronologically for better logging
-        initial_days.sort()
-
-        self.logger.info("Generated %s random days to sample", len(initial_days))
-
-        # Step 1: Get the first page of results and total counts for each
-        # day in one pass
-        for i, day in enumerate(initial_days):
-            # Check rate limit periodically
-            if i % 5 == 0:
-                remaining = self._check_rate_limit("search")
-                if remaining is not None and remaining <= self.rate_limit_safety:
+        # Reserve a search for collection before sorting the random days.
+        # Truncating after sorting would favor days early in the window.
+        if days_to_sample > 0:
+            remaining = self._check_rate_limit("search")
+            if remaining is not None:
+                budget = max(0, remaining - self.rate_limit_safety - 1)
+                if budget < days_to_sample:
                     self.logger.warning(
-                        "Approaching GitHub API rate limit (%s remaining). "
-                        "Stopping initial sampling after %s/%s days.",
-                        remaining,
-                        i,
-                        days_to_sample,
+                        "Search quota limits counting to %s days", budget
                     )
-                    break
+                    days_to_sample = budget
 
+        initial_days = sorted(self._random_date() for _ in range(days_to_sample))
+        for i, day in enumerate(initial_days):
             start_time_str, end_time_str = self._format_date_for_query(day)
             day_str = day.strftime("%Y-%m-%d")
 

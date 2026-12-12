@@ -102,7 +102,7 @@ def test_both_temporal_requests_preserve_qualifiers(filters, qualifier):
         params = parse_qs(urlsplit(url).query)
         assert params == {
             "q": [
-                "pushed:2024-06-01T00:00:00Z..2024-06-02T00:00:00Z "
+                "pushed:2024-06-01T00:00:00Z..2024-06-01T23:59:59Z "
                 f"language:{qualifier} stars:>=10 size:>=50"
             ],
             "sort": ["updated"],
@@ -222,3 +222,24 @@ def test_misspelled_filter_fails_before_network(sampler_type):
     ):
         sampler.sample(1, min_starz=10)
     get.assert_not_called()
+
+
+def test_search_normalizes_offsets_before_selecting_utc_days():
+    instant = "2024-06-01T01:00:00+05:30"
+    sampler = TemporalSampler(start_date=instant, end_date=instant)
+    assert sampler.start_date.isoformat() == "2024-05-31T00:00:00+00:00"
+    assert sampler.end_date.isoformat() == "2024-05-31T23:59:59.999999+00:00"
+
+
+def test_search_reserves_a_request_to_collect_rows():
+    sampler = TemporalSampler(seed=42)
+    reply = response({"total_count": 1, "items": [repo("match")]})
+    with (
+        patch("requests.get", return_value=reply) as get,
+        patch.object(
+            sampler, "_check_rate_limit", side_effect=lambda _: 10 - get.call_count
+        ),
+    ):
+        rows = sampler.sample(n_samples=1, min_wait=0)
+    assert [row["name"] for row in rows] == ["match"]
+    assert get.call_count == 5

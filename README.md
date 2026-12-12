@@ -158,6 +158,10 @@ print(len(result["samples"]))
 | `archive` | Events on selected days or hours | A per-day cap changes selection probabilities. |
 | `bigquery` | Selected archive days or the public commits dataset | Its `active` option uses commit times. Use `sample_population` for recorded pushes. |
 
+Temporal search counts matches on randomly selected UTC days, then fetches
+whole pages. The search quota can limit how many days it checks. A page
+can put the result over the requested size.
+
 ## Upgrading from 0.6
 
 - Use Python 3.13 or later. Replace `sample(n_samples=10)` with

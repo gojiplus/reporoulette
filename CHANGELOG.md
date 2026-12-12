@@ -35,6 +35,7 @@ Replace `sample(n_samples=10)` with `sample(method="temporal", n_samples=10)` to
 
 ### Fixed
 
+- Reserve a search request for collecting results. Convert dates to UTC before selecting days and exclude the next midnight from each search.
 - The `sample()` shortcut now honors constructor options such as ID bounds, temporal date ranges, and seeds across all four samplers.
 - Empty temporal and day-based BigQuery samples clear `.results` without modifying previously returned lists.
 - GH Archive sampling honors `date` and `hour` in UTC, even when the requested file yields no matches.
