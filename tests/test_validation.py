@@ -253,7 +253,7 @@ class ValidationTestSuite(unittest.TestCase):
 
         # Should format to beginning and end of day
         self.assertEqual(start_str, "2023-01-15T00:00:00Z")
-        self.assertEqual(end_str, "2023-01-16T00:00:00Z")
+        self.assertEqual(end_str, "2023-01-15T23:59:59Z")
 
         # Test random date generation
         random_date = sampler._random_date()
