@@ -5,7 +5,7 @@ build-backend = "uv_build"
 [project]
 name = "reporoulette"
 version = "0.7.0"
-description = "Sample public GitHub repositories, repository-days and push events from inventories or GH Archive."
+description = "Draw random samples of public GitHub repositories and activity, from repository inventories or GH Archive"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
