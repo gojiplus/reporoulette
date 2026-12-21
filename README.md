@@ -1,4 +1,4 @@
-# RepoRoulette
+# RepoRoulette: random samples of public GitHub repositories and activity
 
 [![PyPI](https://img.shields.io/pypi/v/reporoulette.svg)](https://pypi.org/project/reporoulette/)
 [![Python](https://img.shields.io/pypi/pyversions/reporoulette.svg)](https://pypi.org/project/reporoulette/)
