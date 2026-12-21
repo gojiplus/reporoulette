@@ -42,8 +42,8 @@ dependencies = [
 
 [project.optional-dependencies]
 bigquery = [
-    "google-cloud-bigquery>=2.0.0",
-    "google-auth>=1.30.0",
+    "google-cloud-bigquery>=3.47.2",
+    "google-auth>=2.63.6",
 ]
 all = []  # Install with: pip install reporoulette[bigquery]
 
@@ -122,7 +122,7 @@ docs = [
     "py-canon @ git+https://github.com/gojiplus/py-canon@v1",
 ]
 dev = [
-    "ruff>=0.14",
+    "ruff>=0.17.7",
     "pyright>=1.1.390",
     "pre-commit>=4",
     { include-group = "test" },
