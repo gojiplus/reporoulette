@@ -3,13 +3,15 @@
 import json
 import random
 import sqlite3
-from collections.abc import Iterable, Iterator
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .archive import BigQueryArchive, EventWindow, Population, Row, utc
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Iterator
 
 _UNITS = {
     "stock": "repository",

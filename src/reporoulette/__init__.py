@@ -7,15 +7,17 @@ events. The sample shortcut selects a network sampler by method.
 import importlib.metadata
 import os
 from inspect import signature
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .samplers.archive import BigQueryArchive
-from .samplers.base import BaseSampler
 from .samplers.bigquery_sampler import BigQuerySampler
 from .samplers.gh_sampler import GHArchiveSampler
 from .samplers.id_sampler import IDSampler
 from .samplers.populations import sample_population, sample_snapshot
 from .samplers.temporal_sampler import TemporalSampler
+
+if TYPE_CHECKING:
+    from .samplers.base import BaseSampler
 
 try:
     __version__ = importlib.metadata.version("reporoulette")
