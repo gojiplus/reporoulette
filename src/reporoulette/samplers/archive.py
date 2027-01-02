@@ -5,10 +5,10 @@ import json
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any, Literal, get_args
 
-if TYPE_CHECKING:
-    from pathlib import Path
+# Runtime annotation inspection needs these imports.
+from pathlib import Path  # noqa: TC003
+from typing import Any, Literal, get_args
 
 type Row = Mapping[str, Any]
 Population = Literal["entry", "active", "repo_day", "push"]

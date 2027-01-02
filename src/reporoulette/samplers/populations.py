@@ -3,15 +3,15 @@
 import json
 import random
 import sqlite3
+
+# Runtime annotation inspection needs these imports.
+from collections.abc import Iterable, Iterator  # noqa: TC003
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from .archive import BigQueryArchive, EventWindow, Population, Row, utc
-
-if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator
 
 _UNITS = {
     "stock": "repository",
