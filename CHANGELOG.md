@@ -11,6 +11,11 @@ worse than saying so.
 
 ## [Unreleased]
 
+## [0.8.0] - 2027-01-02
+
+- Require Python 3.14 or later. Python 3.13 users can stay on 0.7.0.
+- The `bigquery` extra requires google-cloud-bigquery 3.47.2 and google-auth 2.63.6 or later.
+
 ## [0.7.0] - 2026-12-11
 
 Python 3.13 or later is required. The previous release supported Python 3.12.
