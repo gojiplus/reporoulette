@@ -24,7 +24,7 @@ to Python repositories, choose `"push"` and keep repeated repository IDs.
 
 ## Install
 
-Use Python 3.13 or later. If you use 0.6, see **Upgrading from 0.6** below.
+Use Python 3.14 or later. If you use 0.6, see **Upgrading from 0.6** below.
 
 ```bash
 python -m pip install reporoulette
@@ -164,7 +164,7 @@ can put the result over the requested size.
 
 ## Upgrading from 0.6
 
-- Use Python 3.13 or later. Replace `sample(n_samples=10)` with
+- Use Python 3.14 or later. Replace `sample(n_samples=10)` with
   `sample(method="temporal", n_samples=10)` to keep latest-push search.
 - Read `event_at` in archive and BigQuery day results. The timestamp describes
   the event. It may be years after the repository was created.
